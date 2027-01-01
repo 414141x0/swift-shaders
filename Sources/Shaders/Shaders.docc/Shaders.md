@@ -23,7 +23,15 @@ An `if` of Swift is decided while the shader is written down, and leaves no trac
 
 ``Reads`` is for reading, ``Writes`` has a place for each thread, and ``Shares`` is for everybody. None of them can be left: an index that is too large is that of the last value.
 
+### Other modules
+
+What not every shader needs has a module of its own: `ShaderRays` for rays and scenes, `ShaderTensors` for numbers with several indices, `ShaderCommands` for draws and jobs that a shader writes, and `ShaderShapes` for boxes, shadows, curves and patches. They are made of what is public here, or of a few instructions more.
+
 ## Topics
+
+### Articles
+
+- <doc:FromMetal>
 
 ### Shaders
 
@@ -33,6 +41,16 @@ An `if` of Swift is decided while the shader is written down, and leaves no trac
 - ``FragmentInputs``
 - ``Varyings``
 - ``Targets``
+- ``Between``
+- ``OfCorners``
+
+### Functions and tiles
+
+- ``Parts``
+- ``ShaderFunction``
+- ``Functions``
+- ``TileMemory``
+- ``TileColor``
 
 ### Meshes
 
@@ -47,6 +65,8 @@ An `if` of Swift is decided while the shader is written down, and leaves no trac
 - ``Flags``
 - ``Matrix``
 - ``SIMDGroupMatrix``
+- ``BFloat16``
+- ``PackedForm``
 
 ### Memory
 
@@ -55,18 +75,25 @@ An `if` of Swift is decided while the shader is written down, and leaves no trac
 - ``Shares``
 - ``Own``
 - ``StoredArray``
+- ``Storable``
+- ``Stored``
+- ``Handles``
 - ``Element``
 - ``Atomic``
 
 ### Textures
 
+- ``TextureOf``
 - ``Texture``
-- ``TextureLayers``
+- ``TextureLine``
+- ``Layers``
 - ``TextureCube``
 - ``TextureVolume``
 - ``TextureDepth``
+- ``TextureSamples``
 - ``Textures``
 - ``Canvas``
+- ``MutableTexture``
 - ``Sampler``
 
 ### Control
@@ -78,3 +105,8 @@ An `if` of Swift is decided while the shader is written down, and leaves no trac
 ### Together
 
 - ``SIMDGroup``
+- ``QuadGroup``
+
+### Looking for mistakes
+
+- ``note(_:)``

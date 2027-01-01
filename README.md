@@ -69,14 +69,32 @@ func reduced<T: HostNumber>(_ all: Reads<T>, _ join: (Value<T>, Value<T>) -> Val
 
 ## What there is
 
-- **Numbers**: `bool`, `half`, `float`, whole numbers of 8, 16 and 32 bits, all of them with 2, 3 and 4 lanes and with lanes in any order (`v.xyz`, `v[2, 1, 0]`), matrices, and 8 × 8 matrices that a SIMD group multiplies together.
-- **Shaders**: kernels, corners, pixels, and mesh and object shaders.
-- **Memory**: arrays of numbers and of your structs, whose fields are read by name (`boxes[i].frame`), arrays that are found in memory (`StoredArray`), memory of a thread and of a group, atomics, barriers.
-- **Textures**: flat ones, layers, cubes, volumes and depth. By level, bias or steps, four pixels at once, comparisons. As many as you like, chosen on the GPU. Writing to them, and reading what is painted already.
-- **Functions**: all of the usual mathematics, derivatives, and what SIMD groups do together.
-- **`ShaderShapes`**: boxes with round corners as Apple draws them, their blurred shadows, and light in and out of sRGB.
+- **Numbers**: `bool`, `half`, `float`, `bfloat`, whole numbers of 8 to 64 bits, all of them with 2, 3 and 4 lanes and with lanes in any order (`v.xyz`, `v[2, 1, 0]`), matrices, and 8 × 8 matrices that a SIMD group multiplies together.
+- **Shaders**: kernels, corners, pixels, mesh and object shaders, and kernels in the middle of a pass, which see what each pixel has kept on its tile.
+- **Memory**: arrays of numbers and of your structs, whose fields are read by name (`boxes[i].frame`), arrays that are found in memory (`StoredArray`), memory of a thread, a group and a tile, atomics, barriers.
+- **Textures**: lines, flat ones, layers, cubes, volumes, depth, and several samples for each pixel. By level, bias or steps, four pixels at once, comparisons, atomics. As many as you like, chosen on the GPU. Writing to them, and reading what is painted already.
+- **Functions**: Metal's library, with the same names where they are words, and what SIMD groups do together. `note("\(x) at \(i)")` writes a line into the log of the program.
+- **Functions that the GPU chooses**: `materials[surface.material](surface)`.
 
-Not there yet: ray tracing, tensors, tessellation, image blocks, numbers of 64 bits in shaders, textures with several samples, and functions that are chosen on the GPU.
+And what not every shader needs, each in a module of its own:
+
+**`ShaderRays`**. A ray is a value, and a scene answers it. What nobody asks about a hit isn't worked out.
+
+```swift
+let hit = scene.nearest(Ray(from: eye, along: direction).ignoring(.back))
+If(hit.isHit) { color = shaded(hit.place, materials[hit.label]) }
+let isDark = scene.isBlocked(Ray(from: hit.place, to: lamp, near: 0.001))
+```
+
+A closure after `nearest(ray)` is asked about everything that isn't solid: leaves with holes, or balls in boxes. So there are no tables of functions, and no order of arguments to keep.
+
+**`ShaderTensors`**. Numbers with up to as many indices as you like. How many is a part of the type: `Tensor<Float16, 3>`. What nets are made of is in [swift-tensors](https://github.com/414141x0/swift-tensors).
+
+**`ShaderCommands`**. Shaders that decide what is drawn: `draws[i].use(look)`, `.give(arguments)`, `.corners(6)`.
+
+**`ShaderShapes`**. Boxes with round corners as Apple draws them, their blurred shadows, light in and out of sRGB, curves, and `Patches`: surfaces that are cut as finely as they need to be.
+
+Coming from Metal's language? [This page](Sources/Shaders/Shaders.docc/FromMetal.md) has a line for each part of its specification, and says what is missing.
 
 ## How it works
 
@@ -102,7 +120,10 @@ What comes out is as fast as what Apple's compiler makes: the kernels of swift-g
 | --- | --- |
 | `Shaders` | the language |
 | `ShaderDialect` | `@OnGPU`. Its plugin is 600 lines without swift-syntax, and takes seconds to compile |
-| `ShaderShapes` | shapes and light |
+| `ShaderRays` | rays, scenes, and what they hit |
+| `ShaderTensors` | numbers with several indices |
+| `ShaderCommands` | draws and jobs that shaders write |
+| `ShaderShapes` | shapes, light, curves and patches |
 | `ShaderIR` | the program as data. For another GPU, read this |
 | `AIR` | programs as libraries for Metal: `AIR.library([shader.program])` |
 
@@ -113,12 +134,14 @@ All but the plugin are free of `unsafe`, and compile as Embedded Swift. `Tools/a
 - Long formulas with many literals can take Swift's type checker forever. Give parts of them names.
 - A `var` outside of `@OnGPU` is one of Swift: in an `If` it changes while the shader is written down, and not on the GPU. Use `@Local var` there. If a value from inside of an `If` is used outside, you are told.
 - Colours with fewer than four lanes are opaque.
+- Rays need Metal 4, and no simulator has it. Samplers that take the least or the largest, and values of each corner of a triangle, need a GPU of the Apple 10 family.
+- All threads of a job wait until the GPU has fetched its code, about 1 µs for each 100 to 150 bytes, and each job fetches it anew. So loops of Swift that write down a lot of steps are for what is innermost. Around that, `For` is better.
 - C has a type `uint` too. In files that import Foundation or Metal, say which one you mean: `typealias uint = Shaders.uint`.
 
 ## Add it
 
 ```swift
-.package(url: "https://github.com/414141x0/swift-shaders.git", .upToNextMinor(from: "0.1.0"))
+.package(url: "https://github.com/414141x0/swift-shaders.git", .upToNextMinor(from: "0.2.0"))
 ```
 
 and `.product(name: "Shaders", package: "swift-shaders")` and `"ShaderDialect"` to the target. Needs Swift 6.4 and macOS, iOS, tvOS or visionOS 27. To run shaders, take [swift-gpu](https://github.com/414141x0/swift-gpu).
