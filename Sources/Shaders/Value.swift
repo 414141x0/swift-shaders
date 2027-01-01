@@ -109,11 +109,12 @@ public typealias bfloat4 = Vector<SIMD4<BFloat16>>
 // MARK: What they are in Swift
 
 /// A type of Swift that the GPU has too: the same bits in memory.
-public protocol HostValue: Sendable {
+public protocol HostValue: Storable, Sendable {
     associatedtype Shader: ShaderValue
     static var shaderType: ValueType { get }
     /// The bits of each lane.
     var shaderBits: SIMD4<UInt64> { get }
+    init(shaderBits: SIMD4<UInt64>)
 }
 public protocol HostScalar: HostValue where Shader == Value<Self> {}
 public protocol HostNumberProtocol: HostScalar {}
@@ -135,18 +136,24 @@ extension Bool: HostScalar {
     public typealias Shader = Value<Bool>
     @inlinable public static var shaderType: ValueType { .bool }
     @inlinable public var shaderBits: SIMD4<UInt64> { [self ? 1 : 0, 0, 0, 0] }
+    @inlinable public init(shaderBits b: SIMD4<UInt64>) { self = b.x & 1 != 0 }
 }
 extension Float: HostFractionProtocol {
     public typealias Shader = Value<Float>
     @inlinable public static var shaderType: ValueType { ValueType(.float) }
     @inlinable public var shaderBits: SIMD4<UInt64> { [UInt64(bitPattern), 0, 0, 0] }
+    @inlinable public init(shaderBits b: SIMD4<UInt64>) { self.init(bitPattern: UInt32(truncatingIfNeeded: b.x)) }
 }
 extension Float16: HostFractionProtocol {
     public typealias Shader = Value<Float16>
     @inlinable public static var shaderType: ValueType { ValueType(.half) }
     @inlinable public var shaderBits: SIMD4<UInt64> { [UInt64(bitPattern), 0, 0, 0] }
+    @inlinable public init(shaderBits b: SIMD4<UInt64>) { self.init(bitPattern: UInt16(truncatingIfNeeded: b.x)) }
 }
-extension FixedWidthInteger where Self: HostInteger { @inlinable public var shaderBits: SIMD4<UInt64> { [UInt64(truncatingIfNeeded: self) & Self.shaderType.scalar.mask, 0, 0, 0] } }
+extension FixedWidthInteger where Self: HostInteger {
+    @inlinable public var shaderBits: SIMD4<UInt64> { [UInt64(truncatingIfNeeded: self) & Self.shaderType.scalar.mask, 0, 0, 0] }
+    @inlinable public init(shaderBits b: SIMD4<UInt64>) { self.init(truncatingIfNeeded: b.x) }
+}
 extension Int64: HostIntegerProtocol { public typealias Shader = Value<Int64>; @inlinable public static var shaderType: ValueType { ValueType(.int64) } }
 extension UInt64: HostIntegerProtocol { public typealias Shader = Value<UInt64>; @inlinable public static var shaderType: ValueType { ValueType(.uint64) } }
 extension Int32: HostIntegerProtocol { public typealias Shader = Value<Int32>; @inlinable public static var shaderType: ValueType { ValueType(.int32) } }
@@ -155,27 +162,31 @@ extension Int16: HostIntegerProtocol { public typealias Shader = Value<Int16>; @
 extension UInt16: HostIntegerProtocol { public typealias Shader = Value<UInt16>; @inlinable public static var shaderType: ValueType { ValueType(.uint16) } }
 extension Int8: HostIntegerProtocol { public typealias Shader = Value<Int8>; @inlinable public static var shaderType: ValueType { ValueType(.int8) } }
 extension UInt8: HostIntegerProtocol { public typealias Shader = Value<UInt8>; @inlinable public static var shaderType: ValueType { ValueType(.uint8) } }
-extension SIMD2: HostValue, HostVector where Scalar: HostNumber {
+extension SIMD2: Storable, HostValue, HostVector where Scalar: HostNumber {
     public typealias Shader = Vector<Self>
     public typealias Truth = Lanes2
     public typealias Whole = SIMD2<Int32>
     @inlinable public static var shaderType: ValueType { ValueType(Scalar.shaderType.scalar, 2) }
     @inlinable public var shaderBits: SIMD4<UInt64> { [x.shaderBits.x, y.shaderBits.x, 0, 0] }
+    @inlinable public init(shaderBits b: SIMD4<UInt64>) { self.init(Scalar(lane: b, 0), Scalar(lane: b, 1)) }
 }
-extension SIMD3: HostValue, HostVector where Scalar: HostNumber {
+extension SIMD3: Storable, HostValue, HostVector where Scalar: HostNumber {
     public typealias Shader = Vector<Self>
     public typealias Truth = Lanes3
     public typealias Whole = SIMD3<Int32>
     @inlinable public static var shaderType: ValueType { ValueType(Scalar.shaderType.scalar, 3) }
     @inlinable public var shaderBits: SIMD4<UInt64> { [x.shaderBits.x, y.shaderBits.x, z.shaderBits.x, 0] }
+    @inlinable public init(shaderBits b: SIMD4<UInt64>) { self.init(Scalar(lane: b, 0), Scalar(lane: b, 1), Scalar(lane: b, 2)) }
 }
-extension SIMD4: HostValue, HostVector where Scalar: HostNumber {
+extension SIMD4: Storable, HostValue, HostVector where Scalar: HostNumber {
     public typealias Shader = Vector<Self>
     public typealias Truth = Lanes4
     public typealias Whole = SIMD4<Int32>
     @inlinable public static var shaderType: ValueType { ValueType(Scalar.shaderType.scalar, 4) }
     @inlinable public var shaderBits: SIMD4<UInt64> { [x.shaderBits.x, y.shaderBits.x, z.shaderBits.x, w.shaderBits.x] }
+    @inlinable public init(shaderBits b: SIMD4<UInt64>) { self.init(Scalar(lane: b, 0), Scalar(lane: b, 1), Scalar(lane: b, 2), Scalar(lane: b, 3)) }
 }
+extension HostScalar { @inlinable init(lane b: SIMD4<UInt64>, _ i: Int) { self.init(shaderBits: [b[i], 0, 0, 0]) } }
 
 // MARK: Values that are known while the shader is written down
 

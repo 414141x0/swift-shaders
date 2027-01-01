@@ -43,4 +43,5 @@ extension BFloat16: HostFractionProtocol {
     public typealias Shader = Value<BFloat16>
     @inlinable public static var shaderType: ValueType { ValueType(.bfloat) }
     @inlinable public var shaderBits: SIMD4<UInt64> { [UInt64(bitPattern), 0, 0, 0] }
+    @inlinable public init(shaderBits b: SIMD4<UInt64>) { self.init(bitPattern: UInt16(truncatingIfNeeded: b.x)) }
 }

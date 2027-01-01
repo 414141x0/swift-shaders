@@ -26,7 +26,7 @@ let package = Package(
         .macro(name: "ShaderDialectPlugin", swiftSettings: settings),
         .target(name: "ShaderDialect", dependencies: ["ShaderDialectPlugin", "Shaders"], swiftSettings: settings),
         .target(name: "ShaderShapes", dependencies: ["Shaders", "ShaderDialect"], swiftSettings: settings),
-        .target(name: "ShaderRays", dependencies: ["Shaders"], swiftSettings: settings),
+        .target(name: "ShaderRays", dependencies: ["Shaders", "ShaderDialect"], swiftSettings: settings),
         .target(name: "ShaderTensors", dependencies: ["Shaders"], swiftSettings: settings),
         .target(name: "ShaderCommands", dependencies: ["Shaders"], swiftSettings: settings),
         .testTarget(name: "ShaderTests", dependencies: ["Shaders", "ShaderDialect", "ShaderShapes", "ShaderRays", "ShaderTensors", "ShaderCommands", "AIR"], swiftSettings: settings),

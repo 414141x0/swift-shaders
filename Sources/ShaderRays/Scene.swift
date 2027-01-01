@@ -1,16 +1,17 @@
 // ShaderRays/Scene.swift
 // What shapes and scenes are built of, as it lies in memory. The host writes it, or a shader does.
 
+import ShaderDialect
 public import Shaders
 
 /// A box that may have something in it. Rays find the box, and the shader says what is in it.
-@frozen public struct RayBox: BitwiseCopyable, Sendable {
+@Storable @frozen public struct RayBox: BitwiseCopyable, Sendable {
     public var minX: Float, minY: Float, minZ: Float, maxX: Float, maxY: Float, maxZ: Float
     public init(from a: SIMD3<Float>, to b: SIMD3<Float>) { minX = a.x; minY = a.y; minZ = a.z; maxX = b.x; maxY = b.y; maxZ = b.z }
 }
 
 /// Where a shape is in the world: how it was turned, made larger and moved. A place p goes to (x · p, y · p, z · p), each with its fourth number added.
-@frozen public struct RayPlace: BitwiseCopyable, Sendable {
+@Storable @frozen public struct RayPlace: BitwiseCopyable, Sendable {
     public var x: SIMD4<Float>, y: SIMD4<Float>, z: SIMD4<Float>
     public init(x: SIMD4<Float>, y: SIMD4<Float>, z: SIMD4<Float>) { self.x = x; self.y = y; self.z = z }
     /// Moved there, and larger.
@@ -34,7 +35,7 @@ public struct RayLook: OptionSet, BitwiseCopyable, Sendable {
 ///
 ///     let out = p.shares(of: RayInstance.self)          // in a shader that builds a scene
 ///     out[i].label = i; out[i].target = trees[kind]; out[i].setPlace(at: seeds[i], scale: 1)
-@frozen public struct RayInstance: BitwiseCopyable, Sendable {
+@Storable @frozen public struct RayInstance: BitwiseCopyable, Sendable {
     public var x: SIMD4<Float>, y: SIMD4<Float>, z: SIMD4<Float>
     public var look: UInt32
     /// Only rays see it whose mask has a bit in common with this one.
@@ -55,7 +56,7 @@ extension MutableElement<RayInstance> {
 }
 
 /// One that moves: its places are in an array of their own, and are spread evenly over the time from `start` to `end`.
-@frozen public struct RayMovingInstance: BitwiseCopyable, Sendable {
+@Storable @frozen public struct RayMovingInstance: BitwiseCopyable, Sendable {
     public var look: UInt32, mask: UInt32
     private var table: UInt32 = 0
     public var label: UInt32, target: UInt64

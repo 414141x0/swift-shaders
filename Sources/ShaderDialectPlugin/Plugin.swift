@@ -1,5 +1,5 @@
 // ShaderDialectPlugin/Plugin.swift
-// The program that the compiler asks about `@OnGPU`, `@Kernel` and `@Drawing`. It runs on the machine that compiles, and is no part of an app.
+// The program that the compiler asks about `@OnGPU`, `@Kernel`, `@Drawing` and `@Storable`. It runs on the machine that compiles, and is no part of an app.
 //
 // The compiler writes a request to its input, and it writes an answer to its output: eight bytes with the length, and then JSON. That is all there is to it, so nobody needs the
 // whole of swift-syntax, which takes longer to compile than everything else together.
@@ -36,6 +36,7 @@ import Foundation
         case ("Drawing", "member"): try Interface.drawing(all)
         case ("Kernel", _): "extension \(e.extendedTypeSyntax?.source ?? ""): GPUShaderOfKernel {}"
         case ("Drawing", _): "extension \(e.extendedTypeSyntax?.source ?? ""): GPUShadersOfDrawing {}"
+        case ("Storable", _): try Fields.storable(all, of: e.extendedTypeSyntax?.source ?? "")
         default: try Rewriter.body(of: all)
         }
     }
