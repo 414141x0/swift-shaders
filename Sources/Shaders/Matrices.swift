@@ -39,7 +39,9 @@ extension Memory {
     /// Does something with the place of a matrix whose rows are `row` numbers apart, if there is room for one. It is moved back if it would lead beyond the end.
     fileprivate func atMatrix(_ i: uint, _ type: ValueType, row: Int, _ body: (Node) -> Void) {
         precondition(row >= 8, "rows of eight numbers would overlap")
-        let needed = uint(7 * row + 8)
+        let size = UInt32(7 * row + 8)
+        if count.node.isKnown, UInt64(i.largest) + UInt64(size) <= UInt64(count.node.bits.x) { return body(address(i, type)) }
+        let needed = uint(size)
         If(count >= needed) { body(address(min(i, count - needed), type)) }
     }
     fileprivate func matrix<T: HostFraction>(_ i: uint, row: Int) -> SIMDGroupMatrix<T> {

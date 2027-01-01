@@ -11,8 +11,12 @@ public struct Shader: Sendable {
     public static var reportsMistakes: Bool { get { Recording.isReporting } set { Recording.isReporting = newValue } }
 
     /// A program that many threads do at once.
-    public static func kernel(_ name: String, precise: Bool = false, _ body: (KernelInputs) -> Void) -> Shader {
-        Shader(name, .kernel, precise) { body(KernelInputs()); return [] }
+    /// - Parameters:
+    ///   - group: How many threads run together and share memory, up to 1024, for programs that count on it. All groups are whole then: threads also run for what is left of the
+    ///     last one. 0 leaves it to the device.
+    ///   - precise: Whether nothing may be computed in another order, and what isn't a number has to stay so.
+    public static func kernel(_ name: String, group: Int = 0, precise: Bool = false, _ body: (KernelInputs) -> Void) -> Shader {
+        Shader(name, .kernel, precise, group: group) { body(KernelInputs()); return [] }
     }
     /// Where a corner of a triangle is, and nothing else.
     public static func vertex(_ name: String, _ body: (VertexInputs) -> float4) -> Shader {
@@ -39,21 +43,23 @@ public struct Shader: Sendable {
     }
     /// Makes triangles by itself, in groups of threads, instead of one corner after another.
     /// - Parameters:
+    ///   - group: How many threads a group has.
     ///   - corners: How many corners a group makes at most, up to 256.
     ///   - triangle: What is the same for a whole triangle.
-    public static func mesh<V: Varyings, T: Varyings>(_ name: String, corners: Int, triangles: Int, of: V.Type, _ triangle: T.Type, _ body: (MeshInputs, Mesh<V, T>) -> Void) -> Shader {
-        Shader(name, .mesh, false) { body(MeshInputs(), Mesh(corners: corners, triangles: triangles)); return [] }
+    public static func mesh<V: Varyings, T: Varyings>(_ name: String, group: Int, corners: Int, triangles: Int, of: V.Type, _ triangle: T.Type, _ body: (MeshInputs, Mesh<V, T>) -> Void) -> Shader {
+        Shader(name, .mesh, false, group: group) { body(MeshInputs(), Mesh(corners: corners, triangles: triangles)); return [] }
     }
-    public static func mesh<V: Varyings>(_ name: String, corners: Int, triangles: Int, of: V.Type, _ body: (MeshInputs, Mesh<V, Nothing>) -> Void) -> Shader {
-        mesh(name, corners: corners, triangles: triangles, of: of, Nothing.self, body)
+    public static func mesh<V: Varyings>(_ name: String, group: Int, corners: Int, triangles: Int, of: V.Type, _ body: (MeshInputs, Mesh<V, Nothing>) -> Void) -> Shader {
+        mesh(name, group: group, corners: corners, triangles: triangles, of: of, Nothing.self, body)
     }
     /// Decides how many groups of a mesh shader there are, and hands something on to them.
-    public static func object(_ name: String, _ body: (ObjectInputs) -> Void) -> Shader {
-        Shader(name, .object, false) { body(ObjectInputs()); return [] }
+    public static func object(_ name: String, group: Int = 1, _ body: (ObjectInputs) -> Void) -> Shader {
+        Shader(name, .object, false, group: group) { body(ObjectInputs()); return [] }
     }
 
-    private init(_ name: String, _ stage: Stage, _ isPrecise: Bool, _ body: () -> [(Output, Node)]) {
-        var p = Recording.record(name, stage, body)
+    private init(_ name: String, _ stage: Stage, _ isPrecise: Bool, group: Int = 0, _ body: () -> [(Output, Node)]) {
+        precondition(0...1024 ~= group, "a group has up to 1024 threads")
+        var p = Recording.record(name, stage, group: group, body)
         p.isPrecise = isPrecise
         program = p
     }
@@ -114,8 +120,8 @@ extension GroupInputs {
 
 public struct KernelInputs: GroupInputs {
     /// The place that only this thread writes to.
-    public var own: Own { Own(index: index, position: position.xy) }
-    /// How many threads there are, and how many are in a group.
+    public var own: Own { let p = position, n = size; return Own(index: p.x + n.x * (p.y + n.y * p.z), position: p.xy) }
+    /// How many threads there are in each direction, and how many are in a group.
     public var size: uint3 { input(.gridSize) }
     public var groupSize: uint3 { input(.groupSize) }
 

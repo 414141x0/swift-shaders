@@ -191,7 +191,7 @@ public enum AIR {
             }
         }
         let list = switch p.stage { case .kernel: "air.kernel"; case .vertex: "air.vertex"; case .fragment: "air.fragment"; case .object: "air.object"; case .mesh: "air.mesh" }
-        m.name(list, [m.node([function, .node(m.node(results.map { .node($0) })), .node(m.node(inputs.map { .node($0) }))])])
+        m.name(list, [m.node([function, .node(m.node(results.map { .node($0) })), .node(m.node(inputs.map { .node($0) }))] + (p.group > 0 ? [.node(m.node([.text("air.max_work_group_size"), .number(p.group)]))] : []))])
     }
 
     static func access(_ t: ValueType) -> String { ["air.sample", "air.read", "air.write", "air.read_write"][Int(t.access.rawValue)] }

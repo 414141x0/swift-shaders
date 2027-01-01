@@ -4,6 +4,13 @@
 
 import ShaderIR
 
+extension Value where T == UInt32 {
+    /// The largest that it can be, as far as one can tell.
+    var largest: UInt32 { node.isKnown ? node.bits.x : Recording.with { $0.largest(node.ref) } }
+    /// Itself, or `last` if it is more than that. It costs nothing where one can tell that it isn't.
+    func upTo(_ last: uint) -> uint { last.node.isKnown && largest <= last.node.bits.x ? self : min(self, last) }
+}
+
 /// Some memory, and how much there is of it.
 @usableFromInline struct Memory: Sendable {
     let pointer: Node, stride: Int
@@ -14,13 +21,14 @@ import ShaderIR
     private let total: uint, last: uint
     private var start: uint?
 
-    init(pointer: Node, count: uint, stride: Int, number: Int = 0) { self.pointer = pointer; self.count = count; self.stride = stride; self.number = number; total = count; last = max(count, 1) - 1 }
+    init(pointer: Node, count: uint, stride: Int, number: Int = 0) { self.pointer = pointer; self.count = count; self.stride = stride; self.number = number; total = count; last = count.node.isKnown ? uint(max(count.node.bits.x, 1) - 1) : max(count, 1) - 1 }
 
     /// Where one of them is, or a part of it that is `offset` bytes behind its beginning.
     func address(_ i: uint, _ type: ValueType, offset: Int = 0) -> Node {
         let i = start.map { $0 + i } ?? i
-        if Shader.reportsMistakes { tell(i) }
-        return Recording.add(.address, .pointer(to: type, in: pointer.type.space), pointer, min(i, last).node, x: stride, y: offset)
+        let inside = i.upTo(last), isSafe = inside.node.ref == i.node.ref && inside.node.bits == i.node.bits
+        if Shader.reportsMistakes, !isSafe { tell(i) }
+        return Recording.add(.address, .pointer(to: type, in: pointer.type.space), pointer, inside.node, x: stride, y: offset)
     }
     /// Says that there is no `i`, if there isn't, and if nobody said anything before.
     private func tell(_ i: uint) {
@@ -65,8 +73,8 @@ extension Writes where T: HostValue {
     }
     /// One of several that a thread has.
     public subscript(own: Own, i: uint) -> T.Shader {
-        get { loaded(memory.address(first(own) + min(i, uint(each - 1)), T.shaderType)) }
-        nonmutating set { store(newValue, at: memory.address(first(own) + min(i, uint(each - 1)), T.shaderType)) }
+        get { loaded(memory.address(first(own) + i.upTo(uint(each - 1)), T.shaderType)) }
+        nonmutating set { store(newValue, at: memory.address(first(own) + i.upTo(uint(each - 1)), T.shaderType)) }
     }
 }
 

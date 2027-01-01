@@ -6,11 +6,16 @@ import ShaderIR
 public struct Sampler: Sendable {
     public enum Filter: UInt64, Sendable { case nearest, linear }
     public enum Edge: UInt64, Sendable { case zero, clamp, `repeat`, mirror }
+    /// When a depth counts as one: if what one asks for is less than what is in the texture, and so on.
+    public enum Comparison: UInt64, Sendable { case less = 1, lessOrEqual, greater, greaterOrEqual, equal, notEqual, always, never }
     let node: @Sendable () -> Node
-    /// One that the shader brings with it. In `inPixels`, places are counted in pixels and not from 0 to 1.
-    public init(_ filter: Filter = .linear, _ edge: Edge = .clamp, inPixels: Bool = false, levels: Filter? = nil) {
+    /// One that the shader brings with it.
+    /// - Parameters:
+    ///   - inPixels: Whether places are counted in pixels and not from 0 to 1.
+    ///   - comparing: For `TextureDepth.compare`.
+    public init(_ filter: Filter = .linear, _ edge: Edge = .clamp, inPixels: Bool = false, levels: Filter? = nil, comparing: Comparison = .never) {
         let e = edge.rawValue, f = filter.rawValue
-        var bits: UInt64 = 0x7B_FF00_0008_0000 | e | e << 3 | e << 6 | f << 9 | f << 11 | (inPixels ? 1 << 15 : 0)
+        var bits: UInt64 = 0x7B_FF00_0000_0000 | comparing.rawValue << 16 | e | e << 3 | e << 6 | f << 9 | f << 11 | (inPixels ? 1 << 15 : 0)
         if let levels { bits |= (levels.rawValue + 1) << 13 }
         let (low, high) = (Int(Int32(truncatingIfNeeded: bits)), Int(Int32(truncatingIfNeeded: bits >> 32)))
         node = { Recording.add(.fixedSampler, .sampler, x: low, y: high) }
@@ -110,7 +115,7 @@ public struct Textures<T: HostNumber>: Sendable {
     public subscript(i: uint) -> Texture<T> {
         let type = ValueType.texture(.flat, of: T.shaderType.scalar, .sample)
         switch source {
-        case .field(let n): return Texture(Recording.add(.handle, type, min(i, count - 1).node, x: n))
+        case .field(let n): return Texture(Recording.add(.handle, type, i.upTo(count - 1).node, x: n))
         case .memory(let m): return Texture(Recording.add(.load, type, m.address(i, ValueType(.uint64))))
         }
     }

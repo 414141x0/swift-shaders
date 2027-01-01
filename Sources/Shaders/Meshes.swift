@@ -40,16 +40,16 @@ public struct Mesh<Corner: Varyings, Triangle: Varyings>: Sendable {
     private func set(_ part: MeshPart, _ i: uint, _ x: Node, _ n: Int = 0) { Recording.add(.setMesh, .nothing, i.node, x, x: Int(part.rawValue), y: n) }
 
     /// How many triangles there are. One thread says it for its group.
-    public func setTriangleCount(_ n: uint) { Recording.add(.setMesh, .nothing, .none, min(n, triangles).node, x: Int(MeshPart.triangleCount.rawValue)) }
+    public func setTriangleCount(_ n: uint) { Recording.add(.setMesh, .nothing, .none, n.upTo(triangles).node, x: Int(MeshPart.triangleCount.rawValue)) }
     public func setCorner(_ i: uint, at place: float4, _ corner: Corner = Corner()) {
-        let i = min(i, corners - 1)
+        let i = i.upTo(corners - 1)
         set(.position, i, place.node)
         for (n, x) in corner.written().enumerated() { set(.cornerData, i, x, n) }
     }
     /// Which corner is the `i`th: each triangle has three, one after the other.
-    public func setIndex(_ i: uint, _ corner: uint) { set(.index, min(i, indices - 1), uchar(min(corner, corners - 1)).node) }
+    public func setIndex(_ i: uint, _ corner: uint) { set(.index, i.upTo(indices - 1), uchar(corner.upTo(corners - 1)).node) }
     public func setTriangle(_ i: uint, _ triangle: Triangle) {
-        let i = min(i, triangles - 1)
+        let i = i.upTo(triangles - 1)
         for (n, x) in triangle.written().enumerated() { set(.triangleData, i, x, n) }
     }
 }

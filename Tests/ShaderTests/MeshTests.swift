@@ -11,12 +11,12 @@ private struct Order: BitwiseCopyable { var left: Float, size: SIMD2<Float>, tin
     /// An object shader asks for two groups, each of which makes a square of two triangles with colours of their own.
     @Test func squares() throws {
         let m = Machine.shared
-        let object = Shader.object("ask") { o in
+        let object = Shader.object("ask", group: 2) { o in
             let orders = o.payload(of: Order.self, count: 2), i = o.indexInGroup
             orders[i].left = float(i) - 1; orders[i].size = float2(1, 2); orders[i].tint = half4(0, 0, select(i == 0, 0, 1), 0)
             If(i == 0) { o.setMeshGroups(uint3(2, 1, 1)) }
         }
-        let mesh = Shader.mesh("square", corners: 4, triangles: 2, of: Corner.self, Tint.self) { g, out in
+        let mesh = Shader.mesh("square", group: 6, corners: 4, triangles: 2, of: Corner.self, Tint.self) { g, out in
             let order = g.payload(of: Order.self, count: 2)[g.group.x], i = g.indexInGroup
             If(i < 4) {
                 let at = float2(float(i & 1), float(i >> 1))

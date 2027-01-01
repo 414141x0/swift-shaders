@@ -126,6 +126,8 @@ public struct Program: Sendable {
     /// Whether it wants to know where to tell of an index that there isn't.
     public var reports: Bool { inputs.contains { $0.0 == .report } }
     public var blockCount = 0
+    /// How many threads are in a group, if the program counts on it.
+    public var group = 0
     /// Whether nothing may be computed in another order, and what isn't a number has to stay so.
     public var isPrecise = false
     /// What a mesh shader makes at most, and what each corner and each triangle has besides its place.

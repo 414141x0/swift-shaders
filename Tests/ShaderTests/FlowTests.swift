@@ -98,6 +98,6 @@ private func write(_ all: [Piece], _ v: [Local<uint>], _ leave: Leave) {
     @Test func whatIsKnownBefore() {
         func power(_ n: Int) -> Program { Shader.kernel("power") { p in let x = p.reads(float.self), y = p.writes(float.self); var v = x[p.index]; for _ in 1..<n { v *= x[p.index] }; y[p.own] = v }.program }
         #expect(power(3).blockCount == 1)
-        #expect(power(9).instructions.count { $0.op == .multiply } == 8)
+        #expect(power(9).instructions.count { $0.op == .multiply } == power(1).instructions.count { $0.op == .multiply } + 8)
     }
 }

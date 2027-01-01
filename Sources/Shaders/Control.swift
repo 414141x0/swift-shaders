@@ -51,7 +51,13 @@ extension Value where T: HostInteger {
 /// For each number, one after the other.
 public func For<T>(_ steps: Steps<T>, _ body: (Value<T>) -> Void) {
     @Local var i = steps.first
-    repeated(while: { i < steps.end }) { body(i) } next: { i += steps.step }
+    // It is less than the end in there, and nobody else can change it.
+    let end = steps.end.node, isWhole = T.shaderType == .uint && end.isKnown && end.bits.x > 0
+    repeated(while: { i < steps.end }) {
+        let now = i
+        if isWhole { Recording.with { $0.limit(now.node.ref, to: end.bits.x - 1) } }
+        body(now)
+    } next: { i += steps.step }
 }
 
 /// The same as often as is known already. The numbers are `uint`s, unless they are used as something else.

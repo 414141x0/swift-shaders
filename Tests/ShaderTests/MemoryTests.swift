@@ -20,6 +20,32 @@ private struct Thing: BitwiseCopyable { var place: SIMD2<Float>, kind: UInt16, c
         let empty = try Machine.shared.run(s, threads: 1, [floats([]), floats([]), number(1000)])
         #expect(empty[0].allSatisfy { $0 == 0 })
     }
+    /// Where one can tell that an index isn't too large, nobody checks it.
+    @Test func whatIsKnownIsNotChecked() throws {
+        func checks(_ body: @escaping (KernelInputs, Shares<Float>) -> Void) -> Int {
+            let s = Shader.kernel("known", group: 32) { body($0, groupRoom(float.self, count: 128)) }
+            return s.program.instructions.count { $0.op == .call && $0.function == .min }
+        }
+        #expect(checks { p, r in r[p.indexInGroup * 4 + p.index % 4] = 1; r[p.index & 127] = 2; r[min(p.index, 9) + uint(uchar(p.index)) / 4] = 3; For(0..<128) { r[$0] = 4 } } == 1)
+        #expect(checks { p, r in r[p.indexInGroup * 4 + p.index % 5] = 1; r[p.index] = 2; r[uint(0) - 1] = 3; For(0..<129) { r[$0] = 4 } } == 4)
+        // And it is right.
+        let s = Shader.kernel("inside", group: 32) { p in
+            let to = p.writes(uint.self), r = groupRoom(uint.self, count: 64)
+            r[p.indexInGroup * 2] = p.index; r[p.indexInGroup * 2 + 1] = p.index * 10
+            barrier()
+            @Local var sum = uint(0)
+            For(0..<64) { sum += r[$0] }
+            to[p.own] = sum
+        }
+        let out = try Machine.shared.run(s, threads: 64, group: 32, [.buffer([UInt32](repeating: 0, count: 64))])[0]
+        for i in 0..<64 { let first = i / 32 * 32, sum = (first..<first + 32).reduce(0, +); #expect(out[i] == UInt32(11 * sum)) }
+    }
+    /// Every thread has its own place, also where they are in rows and planes.
+    @Test func ownInSpace() throws {
+        let s = Shader.kernel("space") { p in let to = p.writes(uint.self); to[p.own] = p.position.x + p.position.y * 10 + p.position.z * 100 }
+        let out = try Machine.shared.run(s, threads: MTLSize(width: 5, height: 3, depth: 2), group: MTLSize(width: 2, height: 2, depth: 1), [.buffer([UInt32](repeating: 999, count: 30))])[0]
+        for i in 0..<30 { let x = i % 5, y = i / 5 % 3, z = i / 15; #expect(out[i] == UInt32(x + 10 * y + 100 * z)) }
+    }
     /// On request, it says what went wrong first: which buffer, which index, and how much there is.
     @Test func mistakesAreTold() throws {
         let m = Machine.shared, report = m.device.makeBuffer(length: 32)!
@@ -76,6 +102,19 @@ private struct Thing: BitwiseCopyable { var place: SIMD2<Float>, kind: UInt16, c
         }
         let out = try Machine.shared.run(s, threads: 2, [floats([Float](repeating: 0, count: 8))])[0].floats
         #expect(Array(out.prefix(8)) == [7, 11, 23, 43, 11, 23, 43, 56])
+    }
+    /// How much of what is around a place is further away.
+    @Test func depths() throws {
+        let m = Machine.shared, d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: 2, height: 1, mipmapped: false)
+        d.storageMode = .shared
+        let t = try #require(m.device.makeTexture(descriptor: d))
+        unsafe t.replace(region: MTLRegionMake2D(0, 0, 2, 1), mipmapLevel: 0, withBytes: [Float(0.25), 0.75], bytesPerRow: 8)
+        let s = Shader.kernel("depths") { p in
+            let t = p.textureDepth(), to = p.writes(float.self, each: 4)
+            func look(_ x: float, _ depth: float, _ c: Sampler.Comparison) -> float { t.compare(float2(x, 0.5), with: depth, Sampler(.linear, comparing: c)) }
+            to[p.own, 0] = look(0.5, 0.5, .less); to[p.own, 1] = look(0, 0.5, .less); to[p.own, 2] = look(0, 0.5, .greater); to[p.own, 3] = look(0.5, 0.75, .lessOrEqual)
+        }
+        #expect(try m.run(s, threads: 1, [.texture(t), floats([9, 9, 9, 9])])[0].floats == [0.5, 0, 1, 0.5])
     }
     @Test func textures() throws {
         let m = Machine.shared

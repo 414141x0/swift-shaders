@@ -22,9 +22,9 @@ enum Recording {
     static var isReporting: Bool { get { reports.withLock { $0 } } set { reports.withLock { $0 = newValue } } }
 
     /// Writes down what `body` does.
-    static func record(_ name: String, _ stage: Stage, _ body: () -> [(Output, Node)]) -> Program {
+    static func record(_ name: String, _ stage: Stage, group: Int, _ body: () -> [(Output, Node)]) -> Program {
         turn.withLock { _ in
-            state.withLock { $0.serial &+= 1; $0.recorder = Recorder(name: name, stage: stage) }
+            state.withLock { $0.serial &+= 1; $0.recorder = Recorder(name: name, stage: stage, group: group) }
             let outputs = body()
             return state.withLock { s in
                 let out = outputs.map { ($0.0, ref($0.1, &s)) }

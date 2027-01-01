@@ -12,6 +12,8 @@ public struct Recorder: Sendable {
     public private(set) var isReachable = true
     /// For a value that turned out to be another one.
     var same: [Int32: Ref] = [:]
+    /// The largest that some values can be, where it doesn't follow from how they are made.
+    var limits: [Int32: UInt32] = [:]
     var frames: [Frame] = []
     /// The struct of all arguments, and how many of them are buffers.
     let arguments = Ref(instruction: 1)
@@ -26,8 +28,9 @@ public struct Recorder: Sendable {
         var depth: Int
     }
 
-    public init(name: String, stage: Stage) {
+    public init(name: String, stage: Stage, group: Int = 0) {
         program = Program(name: name, stage: stage)
+        program.group = group
         program.instructions.reserveCapacity(256)
         program.instructions = [Instruction(.block, .nothing, x: 0), Instruction(.arguments, .pointer(to: ValueType(.uint8), in: .constant))]
         program.blockCount = 1
@@ -92,7 +95,36 @@ public struct Recorder: Sendable {
         // It is there everywhere, even if this is a place where nobody comes.
         program.instructions.append(Instruction(.input, type, x: Int32(program.inputs.count - 1)))
         inputs.append(Ref(instruction: program.instructions.count - 1))
+        if program.group > 0, i == .indexInGroup || i == .positionInGroup { limits[inputs[inputs.count - 1].rawValue] = UInt32(program.group - 1) }
         return inputs[inputs.count - 1]
+    }
+
+    // MARK: Ranges
+
+    /// Says that `r` is never more than `most` from here on.
+    public mutating func limit(_ r: Ref, to most: UInt32) { if r.isInstruction { limits[r.rawValue] = most } }
+    /// The largest that a whole number without a sign can be, as far as one can tell from how it is made. What is known to be inside of an array needn't be checked.
+    public func largest(_ r: Ref, depth: Int = 0) -> UInt32 {
+        if let c = known(r) { return c.bits.x }
+        guard r.isInstruction, depth < 16 else { return .max }
+        if let l = limits[r.rawValue] { return l }
+        let i = program.instructions[r.index]
+        func most(_ r: Ref) -> UInt32 { largest(r, depth: depth + 1) }
+        func whole(_ r: Ref) -> UInt32? { known(r)?.bits.x }
+        switch i.type.scalar { case .bool: return 1; case .uint8: return 0xFF; case .uint16: return 0xFFFF; case .uint32: break; default: return .max }
+        switch i.op {
+        case .add: let (s, isMore) = most(i.a).addingReportingOverflow(most(i.b)); return isMore ? .max : s
+        case .multiply: let (p, isMore) = most(i.a).multipliedReportingOverflow(by: most(i.b)); return isMore ? .max : p
+        case .divide: return most(i.a) / max(whole(i.b) ?? 1, 1)
+        case .shiftRight: return most(i.a) >> (min(whole(i.b) ?? 0, 31))
+        case .remainder: if let n = whole(i.b), n > 0 { return min(most(i.a), n - 1) } else { return most(i.a) }
+        case .and: return min(most(i.a), most(i.b))
+        case .select: return max(most(i.a), most(i.b))
+        case .convert: switch type(i.a).scalar { case .bool, .uint8, .uint16, .uint32: return most(i.a); default: return .max }
+        case .extract: return most(i.a)
+        case .call: return i.function == .min ? min(most(i.a), most(i.b)) : i.function == .max ? max(most(i.a), most(i.b)) : .max
+        default: return .max
+        }
     }
 
     // MARK: Variables
