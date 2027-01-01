@@ -163,8 +163,8 @@ public enum RayFact: Int32, BitwiseCopyable, Sendable {
     /// The columns of two matrices.
     case toObject0, toObject1, toObject2, toObject3, toWorld0, toWorld1, toWorld2, toWorld3
     case alongCurve, origin, direction
-    /// Whether a box that is a candidate is open.
-    case isOpen
+    /// Whether a box that is a candidate is open, and how far away a curve is that is one.
+    case isOpen, curveDistance
 }
 public enum RayAnswer: Int32, BitwiseCopyable, Sendable { case triangle, curve, box, stop }
 

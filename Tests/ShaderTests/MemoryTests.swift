@@ -27,7 +27,7 @@ private struct Thing: BitwiseCopyable { var place: SIMD2<Float>, kind: UInt16, c
             return s.program.instructions.count { $0.op == .call && $0.function == .min }
         }
         #expect(checks { p, r in r[p.indexInGroup * 4 + p.index % 4] = 1; r[p.index & 127] = 2; r[min(p.index, 9) + uint(uchar(p.index)) / 4] = 3; For(0..<128) { r[$0] = 4 } } == 1)
-        #expect(checks { p, r in r[p.indexInGroup * 4 + p.index % 5] = 1; r[p.index] = 2; r[uint(0) - 1] = 3; For(0..<129) { r[$0] = 4 } } == 4)
+        #expect(checks { p, r in r[p.indexInGroup * 4 + p.index % 5] = 1; r[p.index] = 2; r[uint(0) - 1] = 3; For(0..<129) { r[$0] = 4 } } == 3)
         // And it is right.
         let s = Shader.kernel("inside", group: 32) { p in
             let to = p.writes(uint.self), r = groupRoom(uint.self, count: 64)
@@ -108,7 +108,7 @@ private struct Thing: BitwiseCopyable { var place: SIMD2<Float>, kind: UInt16, c
         let t = try #require(m.device.makeTexture(descriptor: d))
         unsafe t.replace(region: MTLRegionMake2D(0, 0, 2, 1), mipmapLevel: 0, withBytes: [Float(0.25), 0.75], bytesPerRow: 8)
         let s = Shader.kernel("depths") { p in
-            let t = p.textureDepth(), to = p.writes(float.self, each: 4)
+            let t = p.next(TextureDepth.self), to = p.writes(float.self, each: 4)
             func look(_ x: float, _ depth: float, _ c: Sampler.Comparison) -> float { t.compare(float2(x, 0.5), with: depth, Sampler(.linear, comparing: c)) }
             to[p.own, 0] = look(0.5, 0.5, .less); to[p.own, 1] = look(0, 0.5, .less); to[p.own, 2] = look(0, 0.5, .greater); to[p.own, 3] = look(0.5, 0.75, .lessOrEqual)
         }

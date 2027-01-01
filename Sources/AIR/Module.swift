@@ -116,12 +116,13 @@ struct Module {
     private var globals: [(type: Int, space: Space, start: Value?, isConstant: Bool, alignment: Int, name: String)] = []
 
     mutating func define(_ name: String, type: Int) -> Value { functions.append((name, type, copies.isEmpty ? 0 : Effect.changes.rawValue + 2, true)); return Value(.function, functions.count - 1) }
-    /// A function of the GPU, with its type. `key` is its own.
+    /// A function of the GPU, with its type. `key` says which one is meant without making its name again.
     mutating func declared(_ key: UInt64, _ effect: Effect, _ result: Int, _ parameters: [Int], _ name: () -> String) -> (Value, Int) {
         if let f = declared[key] { return f }
-        let t = function(result, parameters)
-        functions.append((name(), t, effect.rawValue + 1, false))
-        let f = (Value(.function, functions.count - 1), t)
+        // Two instructions may want the same one, and it can only be declared once.
+        let name = name(), n: Int
+        if let known = functions.firstIndex(where: { $0.name.utf8.elementsEqual(name.utf8) }) { n = known } else { functions.append((name, function(result, parameters), effect.rawValue + 1, false)); n = functions.count - 1 }
+        let f = (Value(.function, n), functions[n].type)
         declared[key] = f
         return f
     }

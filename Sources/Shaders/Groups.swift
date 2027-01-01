@@ -5,14 +5,14 @@ import ShaderIR
 
 /// Threads that go side by side. See `SIMDGroup` and `QuadGroup`.
 public protocol ThreadBand: Sendable {
-    /// One bit for each thread.
-    associatedtype Lanes: IntegerValue
+    /// What has one bit for each thread.
+    associatedtype LaneBits: HostInteger
     static var isQuad: Bool { get }
 }
 /// What the threads of a SIMD group have together, which are 32 on today's GPUs. All of them have to come there.
-public enum SIMDGroup: ThreadBand { public typealias Lanes = ulong; public static var isQuad: Bool { false } }
+public enum SIMDGroup: ThreadBand { public typealias LaneBits = UInt64; public static var isQuad: Bool { false } }
 /// The same for four threads: in a shader for pixels they are a square, and elsewhere each four of a SIMD group.
-public enum QuadGroup: ThreadBand { public typealias Lanes = ushort; public static var isQuad: Bool { true } }
+public enum QuadGroup: ThreadBand { public typealias LaneBits = UInt16; public static var isQuad: Bool { true } }
 
 extension ThreadBand {
     private static func all<V: ShaderValue>(_ simd: Function, _ quad: Function, _ a: Node = .none, _ b: Node = .none, _ c: Node = .none) -> V { V(isQuad ? quad : simd, a, b, c) }
@@ -51,6 +51,6 @@ extension ThreadBand {
     /// Whether the thread is only there to help its neighbours, next to the edge of a triangle. What it writes isn't written.
     public static var isHelper: bool { all(.simdIsHelper, .quadIsHelper) }
     /// The lanes where something is so, and those that are still there, as one bit each.
-    public static func lanes(where x: bool) -> Lanes { all(.simdBallot, .quadBallot, x.node) }
-    public static var lanes: Lanes { all(.simdActive, .quadActive) }
+    public static func lanes(where x: bool) -> Value<LaneBits> { all(.simdBallot, .quadBallot, x.node) }
+    public static var lanes: Value<LaneBits> { all(.simdActive, .quadActive) }
 }

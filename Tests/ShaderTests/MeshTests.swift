@@ -79,15 +79,15 @@ private struct Order: BitwiseCopyable { var left: Float, size: SIMD2<Float>, tin
         fill(layers, slices: 3, 0); fill(cube, slices: 6, 100)
         for z in 0..<2 { let v = (0..<4).map { Float(200 + z * 4 + $0) }; unsafe volume.replace(region: MTLRegionMake3D(0, 0, z, 2, 2, 1), mipmapLevel: 0, slice: 0, withBytes: v, bytesPerRow: 8, bytesPerImage: 16) }
         let s = Shader.kernel("shapes") { p in
-            let l = p.textureLayers(of: Float.self), c = p.textureCube(of: Float.self), v = p.textureVolume(of: Float.self), q = p.canvasLayers(of: Float.self), r = p.canvasVolume(of: Float.self), out = p.shares(float.self)
+            let l = p.next(Layers<Texture<Float>>.self), c = p.next(TextureCube<Float>.self), v = p.next(TextureVolume<Float>.self), q = p.next(Layers<Canvas<Float>>.self), r = p.next(CanvasVolume<Float>.self), out = p.shares(float.self)
             let near = Sampler(.nearest)
-            out[0] = l.read(uint2(1, 0), layer: 2).x
-            out[1] = l.sample(float2(0.9, 0.9), layer: 1, near).x
+            out[0] = l[2].read(uint2(1, 0)).x
+            out[1] = l[1].sample(float2(0.9, 0.9), near).x
             out[2] = c.sample(float3(0, 0, 1), near).x - c.read(uint2(1, 1), side: 4).x
             out[3] = v.read(uint3(0, 1, 1)).x
             out[4] = v.sample(float3(0.9, 0.1, 0.1), near).x
             out[5] = float(l.count * 100 + v.size.z * 10 + c.size.x)
-            q.write(float4(5), at: uint2(1, 1), layer: 1); r.write(float4(6), at: uint3(0, 0, 1))
+            q[1].write(float4(5), at: uint2(1, 1)); r.write(float4(6), at: uint3(0, 0, 1))
         }
         let out = try m.run(s, threads: 1, [.texture(layers), .texture(cube), .texture(volume), .texture(paper), .texture(room), floats([Float](repeating: 0, count: 6))])[0].floats
         #expect(Array(out.prefix(6)) == [9, 7, 0, 206, 201, 322])

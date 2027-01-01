@@ -79,6 +79,23 @@ extension IntegerValue {
     }
 }
 
+extension VectorValue where Self: IntegerValue {
+    public static func % (a: Self, b: Single) -> Self { a % Self(repeating: b) }
+    public static func & (a: Self, b: Single) -> Self { a & Self(repeating: b) }
+    public static func | (a: Self, b: Single) -> Self { a | Self(repeating: b) }
+    public static func ^ (a: Self, b: Single) -> Self { a ^ Self(repeating: b) }
+    public static func << (a: Self, b: Single) -> Self { a << Self(repeating: b) }
+    public static func >> (a: Self, b: Single) -> Self { a >> Self(repeating: b) }
+}
+
+/// Lane by lane. `any` and `all` make one answer of them.
+extension Flags {
+    public static func & (a: Self, b: Self) -> Self { Self(.and, a.node, b.node) }
+    public static func | (a: Self, b: Self) -> Self { Self(.or, a.node, b.node) }
+    public static func ^ (a: Self, b: Self) -> Self { Self(.xor, a.node, b.node) }
+    public static prefix func ! (a: Self) -> Self { Self(.xor, a.node, Node(every: shaderType, 1)) }
+}
+
 extension bool {
     public static func && (a: bool, b: bool) -> bool { bool(.and, a.node, b.node) }
     public static func || (a: bool, b: bool) -> bool { bool(.or, a.node, b.node) }

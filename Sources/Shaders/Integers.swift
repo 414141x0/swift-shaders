@@ -28,12 +28,19 @@ public func multiply24<V: IntegerValue>(_ a: V, _ b: V, adding c: V? = nil) -> V
 /// `count` bits of `x` from bit `first` on, moved to the bottom. Of a number with a sign, the highest of them is the sign.
 public func bits<V: IntegerValue>(_ x: V, from first: uint, count: uint) -> V { V(.extractBits, x.node, first.node, count.node) }
 /// `x` with the lowest `count` bits of `y` in the place of its own from bit `first` on.
-public func setBits<V: IntegerValue>(_ x: V, to y: V, from first: V, count: V) -> V {
-    let width = V(whole: V.shaderType.scalar.byteCount * 8), ones = V(every: .max)
+public func setBits<V: IntegerValue>(_ x: V, to y: V, from first: uint, count: uint) -> V {
+    let width = V(whole: V.shaderType.scalar.byteCount * 8), ones = V(every: .max), first = V(inEach: first), count = V(inEach: count)
     let mask = V(.select, ones.node, ((V(whole: 1) << count) - V(whole: 1)).node, (count >= width).node) << first
     return x & ~mask | (y << first) & mask
 }
-extension NumberValue { init(every bits: UInt64) { self.init(node: Node(every: Self.shaderType, bits & Self.shaderType.scalar.mask)) } }
+extension NumberValue {
+    init(every bits: UInt64) { self.init(node: Node(every: Self.shaderType, bits & Self.shaderType.scalar.mask)) }
+    /// The same number in each lane, if there is more than one.
+    init(inEach x: uint) {
+        let one = Recording.add(.convert, Self.shaderType.lane, x.node)
+        self.init(node: one.isKnown ? Node(every: Self.shaderType, one.bits.x) : Self.shaderType.lanes == 1 ? one : Recording.add(.splat, Self.shaderType, one))
+    }
+}
 
 /// The bits of two or three numbers of 16 or 10 bits, one of each after the other: places that are near each other get numbers that are near each other.
 public func interleave(_ x: uint, _ y: uint) -> uint {

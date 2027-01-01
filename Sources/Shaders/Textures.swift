@@ -55,10 +55,10 @@ extension TextureView {
 /// Several textures of one size, one on top of the other: `layers[2].sample(place)`.
 public struct Layers<View: TextureView>: ShaderHandle {
     let glance: Glance
-    public static var handleType: ValueType { .texture(TextureShape(rawValue: View.shape.rawValue | TextureShape(.flat, isLayered: true).rawValue), of: View.number, View.access) }
+    public static var handleType: ValueType { .texture(View.shape.layered, of: View.number, View.access) }
     public init(handle: Node) { glance = Glance(node: handle) }
     public var count: uint { glance.fact(.layers) }
-    /// If there is no such layer, it is the last one.
+    /// If there is no such layer, looks take the last one. A single pixel of it is 0, as one beyond the edge is, and nothing is written.
     public subscript(i: uint) -> View { var g = glance; g.layer = i; return View(g) }
 }
 extension Layers { public subscript(i: Int) -> View { self[uint(i)] } }
@@ -72,6 +72,10 @@ public struct Glance: Sendable {
 
     func look<V: ShaderValue>(_ look: Look, _ s: Sampler, _ place: Node, _ more: [Node], against: Node = .none) -> V {
         let none = uint(0).node, beside = offset ?? none
+        var look = look, more = more, least = least
+        // Only pixels know how far it is to the next one, so elsewhere it is the largest level. Where a level is said, the least one is a part of it.
+        if look == .fitting || look == .bias, Recording.with({ $0.program.stage != .fragment }) { look = .level }
+        if look == .level, let l = least { more = [max(float(node: more[0]), l).node]; least = nil }
         return V(node: Recording.add(.sample, V.shaderType, node, uint(look.rawValue).node, against, many: [s.node, place, layer?.node ?? none, beside, (least ?? 0).node] + more))
     }
     func read<V: ShaderValue>(_ p: some PixelPlace, level: uint) -> V { V(node: Recording.add(.readTexture, V.shaderType, node, many: [p.pixel, p.side ?? uint(0).node, layer?.node ?? uint(0).node, level.node])) }

@@ -53,6 +53,8 @@ public struct TextureShape: Equatable, BitwiseCopyable, Sendable {
     @inlinable public var isLayered: Bool { rawValue & 4 != 0 }
     @inlinable public var hasSamples: Bool { rawValue & 8 != 0 }
     @inlinable public var isDepth: Bool { rawValue & 16 != 0 }
+    /// Several of them, one on top of the other.
+    @inlinable public var layered: Self { Self(rawValue: rawValue | 4) }
     @inlinable public static var flat: Self { Self(.flat) }
     @inlinable public static var depth: Self { Self(.flat, isDepth: true) }
 }

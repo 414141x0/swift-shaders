@@ -127,6 +127,8 @@ extension Vector {
     public init<S, U>(_ v: Vector<SIMD2<U>>) where T == SIMD2<S> { self.init(.convert, v.node) }
     public init<S, U>(_ v: Vector<SIMD3<U>>) where T == SIMD3<S> { self.init(.convert, v.node) }
     public init<S, U>(_ v: Vector<SIMD4<U>>) where T == SIMD4<S> { self.init(.convert, v.node) }
+    /// 1 in each lane where it is so, else 0.
+    public init(_ f: Flags<T.Truth>) { self.init(.convert, f.node) }
 }
 extension NumberValue {
     /// The same bits as another type.

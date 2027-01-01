@@ -42,6 +42,7 @@ public struct Sampler: Sendable {
     public func levels(_ range: ClosedRange<Float>) -> Sampler { with(UInt64(Float16(range.lowerBound).bitPattern) << 24 | UInt64(Float16(range.upperBound).bitPattern) << 40, in: 0xFFFF_FFFF << 24) }
     /// Looks at a level that is so much smaller than the one that fits.
     public func shifted(by levels: Float) -> Sampler { with(0, in: 0, bias: Float16(levels).bitPattern) }
+    /// Instead of the mean of the pixels around a place, their least or largest number. A GPU that can't (that of an M4 is one) gives the mean. `gather` and `min` do it everywhere.
     public func taking(_ m: Mixture) -> Sampler { with(m.rawValue << 58, in: 3 << 58) }
 
     var node: Node {
