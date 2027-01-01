@@ -98,7 +98,7 @@ public enum Output: Equatable, Sendable { case position, pointSize, varying(Int)
 /// How a value of three vertices becomes one of a pixel.
 public enum Blend: UInt8, Sendable { case smooth, straight, flat }
 
-/// What is in the struct of all arguments.
+/// What is in the struct of all arguments. After the pointer of each buffer there is a field that says how much is in it, in 32 bits.
 public struct Field: Equatable, Sendable {
     public enum Kind: UInt8, Sendable { case reads, writes, value, texture, sampler }
     public var kind: Kind, type: ValueType, offset: Int
@@ -116,17 +116,14 @@ public struct Program: Sendable {
     public var instructions: [Instruction] = [], operands: [Ref] = [], constants: [Constant] = []
     public var inputs: [(Input, ValueType)] = [], outputs: [(Output, ValueType)] = []
     public var fields: [Field] = []
-    /// How many bytes the struct of arguments has; what else the host adds comes after it.
+    /// How many bytes the struct of arguments has.
     public var argumentBytes = 0
-    /// How many buffers there are; for each the host says behind the arguments how much is in it, in 32 bits.
-    public var bufferCount: Int { fields.reduce(0) { $0 + ($1.kind == .reads || $1.kind == .writes ? 1 : 0) } }
-    public var countsOffset: Int { (argumentBytes + 3) & ~3 }
-    /// Whether it tells when it was given an index that there isn't. Behind the numbers of the buffers is where it says so then: a pointer to five numbers, of which the
-    /// first is 1 afterwards. Then come the number of the buffer, the index, how much there is, and which thread it was.
+    /// Whether it tells when it was given an index that there isn't. Behind the arguments the host says where then: a pointer to four numbers, which are 0 before.
+    /// The first is 1 afterwards. Then come the number of the buffer, from 1 on, the index, and how much there is.
     public var reports = false
-    public var reportOffset: Int { (countsOffset + 4 * bufferCount + 7) & ~7 }
+    public var reportOffset: Int { (argumentBytes + 7) & ~7 }
     /// What the host has to write in all.
-    public var hostBytes: Int { ((reports ? reportOffset + 8 : countsOffset + 4 * bufferCount) + 15) & ~15 }
+    public var hostBytes: Int { ((reports ? reportOffset + 8 : argumentBytes) + 15) & ~15 }
     public var blockCount = 0
     /// Whether nothing may be computed in another order, and what isn't a number has to stay so.
     public var isPrecise = false

@@ -28,16 +28,19 @@ struct Machine {
     func arguments(_ p: Program, _ given: [Argument], report: (any MTLBuffer)? = nil) -> (bytes: [UInt8], buffers: [any MTLBuffer], textures: [any MTLTexture]) {
         var bytes = [UInt8](repeating: 0, count: p.hostBytes), buffers: [any MTLBuffer] = [], textures: [any MTLTexture] = []
         func put(_ x: UInt64, _ n: Int, at i: Int) { for k in 0..<n { bytes[i + k] = UInt8(truncatingIfNeeded: x >> (8 * UInt64(k))) } }
-        precondition(given.count == p.fields.reduce(0) { $0 + ($1.kind == .texture ? $1.count : 1) })
+        precondition(given.count == p.fields.reduce(0) { $0 + ($1.kind == .texture ? $1.count : 1) - ($1.stride > 0 ? 1 : 0) })
         if p.reports, let report { put(report.gpuAddress, 8, at: p.reportOffset) }
-        var i = 0
+        var i = 0, isCount = false
         for f in p.fields {
+            // Behind a buffer there is its count.
+            if isCount { isCount = false; continue }
+            isCount = f.stride > 0
             for k in 0..<f.count {
                 switch given[i] {
                 case .buffer(let words):
                     let b = device.makeBuffer(length: max(16, words.count * 4))!
                     words.withUnsafeBytes { if $0.count > 0 { unsafe b.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) } }
-                    put(UInt64(words.count * 4 / f.stride), 4, at: p.countsOffset + 4 * buffers.count)
+                    put(UInt64(words.count * 4 / f.stride), 4, at: f.offset + 8)
                     buffers.append(b)
                     put(b.gpuAddress, 8, at: f.offset)
                 case .value(let words): for (j, w) in words.enumerated() { put(UInt64(w), 4, at: f.offset + 4 * j) }

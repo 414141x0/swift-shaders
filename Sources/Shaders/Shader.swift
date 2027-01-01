@@ -90,8 +90,9 @@ extension ShaderInputs {
     private func handles(_ type: ValueType, _ count: Int) -> Int { precondition(count > 0, "there has to be a texture"); return Recording.with { $0.handles(.texture, type, count: count) } }
     fileprivate func buffer(_ kind: Field.Kind, _ type: ValueType, _ stride: Int, each: Int = 0) -> Memory {
         let t = ValueType.pointer(to: type, in: .device)
-        let p = Recording.node(t) { $0.field(kind, t, stride: stride, each: each) }
-        return Memory(pointer: p, count: uint(node: Recording.node(.uint) { $0.countOfBuffer() }), stride: stride, number: Recording.with { $0.program.bufferCount - 1 })
+        var number = 0, count = Ref.none
+        let p = Recording.node(t) { r in let b = r.buffer(kind, t, stride: stride, each: each); (count, number) = (b.count, b.number); return b.pointer }
+        return Memory(pointer: p, count: uint(node: Recording.node(.uint) { _ in count }), stride: stride, number: number)
     }
     fileprivate func input<V: ShaderValue>(_ i: Input) -> V { V(node: Recording.node(V.shaderType) { $0.input(i, V.shaderType) }) }
 }

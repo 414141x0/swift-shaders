@@ -71,7 +71,6 @@ public enum AIR {
         var parameters = p.inputs.map { m.type($0.1) }
         if !p.fields.isEmpty {
             var fields = p.fields.map { f in let t = m.type(isBound && f.isHandle ? ValueType(.uint64) : f.type); return f.count == 1 ? t : m.array(of: t, f.count) }
-            if p.bufferCount > 0 { fields.append(p.bufferCount == 1 ? u : m.array(of: u, p.bufferCount)) }
             if p.reports { fields.append(m.type(.pointer(to: .uint, in: .device))) }
             let all = m.structure(fields, packed: false)
             parameters.append(m.pointer(to: all, .constant))
@@ -163,7 +162,6 @@ public enum AIR {
                 place += f.count
             }
             for f in p.fields { field(isBound && f.isHandle ? Field(kind: .value, type: ValueType(.uint64), offset: f.offset, count: f.count) : f) }
-            if p.bufferCount > 0 { field(Field(kind: .value, type: .uint, offset: p.countsOffset, count: p.bufferCount)) }
             if p.reports { field(Field(kind: .writes, type: .pointer(to: .uint, in: .device), offset: p.reportOffset, stride: 4)) }
             let size = p.hostBytes
             inputs.append(m.node([.number(p.inputs.count), .text("air.indirect_buffer"), .text("air.buffer_size"), .number(size), .text("air.location_index"), .number(0), .number(1), .text("air.read"), .text("air.address_space"), .number(2), .text("air.struct_type_info"), .node(m.node(parts)), .text("air.arg_type_size"), .number(size), .text("air.arg_type_align_size"), .number(16), .text("air.arg_type_name"), .text("Arguments"), .text("air.arg_name"), .text("arguments")]))

@@ -70,6 +70,11 @@ public struct Recorder: Sendable {
 
     /// The next field of the struct of arguments: a value, or a pointer.
     public mutating func field(_ kind: Field.Kind, _ type: ValueType, stride: Int = 0, each: Int = 0) -> Ref { argument(type, at: place(kind, type, 1, stride, each)) }
+    /// The next two fields: where a buffer is, and how much is in it.
+    public mutating func buffer(_ kind: Field.Kind, _ type: ValueType, stride: Int, each: Int) -> (pointer: Ref, count: Ref, number: Int) {
+        buffers += 1
+        return (field(kind, type, stride: stride, each: each), field(.value, .uint), buffers)
+    }
     /// The next field, which has textures or samplers. Gives its number.
     public mutating func handles(_ kind: Field.Kind, _ type: ValueType, count: Int) -> Int { _ = place(kind, type, count, 0, 0); return program.fields.count - 1 }
     private mutating func place(_ kind: Field.Kind, _ type: ValueType, _ count: Int, _ stride: Int, _ each: Int) -> Int {
@@ -81,11 +86,8 @@ public struct Recorder: Sendable {
     /// Where a field is. That of a handle is a pointer to bytes.
     func argumentAddress(_ type: ValueType, at offset: Int) -> Instruction { Instruction(.address, .pointer(to: type.form == .number ? type : ValueType(.uint8), in: .constant), arguments, y: Int32(offset)) }
     mutating func argument(_ type: ValueType, at offset: Int) -> Ref { let p = add(argumentAddress(type, at: offset)); return add(Instruction(.load, type, p)) }
-    /// How much is in the buffer whose field was the last one. The host writes that behind the arguments; where that is isn't known before the end.
-    public mutating func countOfBuffer() -> Ref { buffers += 1; return argument(.uint, at: -buffers) }
-
-    /// Where the shader tells of an index that there isn't. Where that pointer is isn't known before the end either.
-    public mutating func report() -> Ref { program.reports = true; return argument(.pointer(to: .uint, in: .device), at: Int(Int32.min)) }
+    /// Where the shader tells of an index that there isn't. That comes behind the arguments, and where they end isn't known before the end.
+    public mutating func report() -> Ref { program.reports = true; return argument(.pointer(to: .uint, in: .device), at: -1) }
 
     public mutating func input(_ i: Input, _ type: ValueType) -> Ref {
         if let n = program.inputs.firstIndex(where: { $0.0 == i }) { return inputs[n] }
@@ -219,13 +221,8 @@ public struct Recorder: Sendable {
     /// The program with everything in its place, and without what nobody needs.
     public consuming func finished() -> Program {
         finish(with: [])
-        // How much is in the buffers comes after the arguments.
-        let counts = program.countsOffset, report = program.reportOffset
         for i in program.instructions.indices {
-            if program.instructions[i].op == .address, program.instructions[i].y < 0 {
-                let n = Int(program.instructions[i].y)
-                program.instructions[i].y = Int32(n == Int(Int32.min) ? report : counts - 4 * (n + 1))
-            }
+            if program.instructions[i].op == .address, program.instructions[i].y < 0 { program.instructions[i].y = Int32(program.reportOffset) }
             program.instructions[i].a = resolved(program.instructions[i].a)
             program.instructions[i].b = resolved(program.instructions[i].b)
             program.instructions[i].c = resolved(program.instructions[i].c)
