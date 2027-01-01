@@ -162,6 +162,8 @@ extension Value: ExpressibleByIntegerLiteral where T: HostNumber { @inlinable pu
 extension Value: ExpressibleByFloatLiteral where T: HostFraction { @inlinable public init(floatLiteral x: Double) { self.init(number: x) } }
 extension Value: ExpressibleByBooleanLiteral where T == Bool { @inlinable public init(booleanLiteral x: Bool) { self.init(x) } }
 extension Vector {
+    /// Zero. It has to be stated here, as `float2()` would be an array literal without lanes otherwise.
+    @inlinable public init() { self.init(node: Node(known: T.shaderType, .zero)) }
     @inlinable public init(_ v: T) { self.init(node: Node(known: T.shaderType, v.shaderBits)) }
 }
 extension Vector: ExpressibleByArrayLiteral { public init(arrayLiteral lanes: Value<T.Scalar>...) { self.init(lanes: lanes) } }
