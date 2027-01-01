@@ -34,8 +34,8 @@ struct Signature {
         if p.stage == .mesh { all.append(.mesh) } else if p.stage == .object { all.append(.grid) }
         if p.payloadBytes > 0 { all.append(.payload) }
         if p.isForTiles {
+            if p.tile != nil { all.append(.pixels) } // First, because Metal's own checks look at no other one.
             if !p.tileTargets.isEmpty { all.append(.colors) }
-            if p.tile != nil { all.append(.pixels) }
         }
         parameters = all
         var results: [Result] = []
