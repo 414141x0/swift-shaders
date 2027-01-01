@@ -6,25 +6,25 @@ public import ShaderIR
 
 extension Value where T == UInt32 {
     /// The largest that it can be, as far as one can tell.
-    var largest: UInt32 { node.isKnown ? UInt32(truncatingIfNeeded: node.bits.x) : Recording.with { $0.largest(node.ref) } }
+    package var largest: UInt32 { node.isKnown ? UInt32(truncatingIfNeeded: node.bits.x) : Recording.with { $0.largest(node.ref) } }
     /// Itself, or `last` if it is more than that. It costs nothing where one can tell that it isn't.
-    func upTo(_ last: uint) -> uint { last.node.isKnown && UInt64(largest) <= last.node.bits.x ? self : min(self, last) }
+    package func upTo(_ last: uint) -> uint { last.node.isKnown && UInt64(largest) <= last.node.bits.x ? self : min(self, last) }
 }
 
 /// Some memory, and how much there is of it.
-@usableFromInline struct Memory: Sendable {
-    let pointer: Node, stride: Int
+@usableFromInline package struct Memory: Sendable {
+    package let pointer: Node, stride: Int
     /// Which of the buffers it is, from 1 on, or 0 if it is a room of the shader.
-    let number: Int
-    var count: uint
+    package let number: Int
+    package private(set) var count: uint
     /// The last one there is. If there are none, the host has made room for one.
     private let total: uint, last: uint
     private var start: uint?
 
-    init(pointer: Node, count: uint, stride: Int, number: Int = 0) { self.pointer = pointer; self.count = count; self.stride = stride; self.number = number; total = count; last = count.node.isKnown ? uint(UInt32(truncatingIfNeeded: max(count.node.bits.x, 1) - 1)) : max(count, 1) - 1 }
+    package init(pointer: Node, count: uint, stride: Int, number: Int = 0) { self.pointer = pointer; self.count = count; self.stride = stride; self.number = number; total = count; last = count.node.isKnown ? uint(UInt32(truncatingIfNeeded: max(count.node.bits.x, 1) - 1)) : max(count, 1) - 1 }
 
     /// Where one of them is, or a part of it that is `offset` bytes behind its beginning.
-    func address(_ i: uint, _ type: ValueType, offset: Int = 0) -> Node {
+    package func address(_ i: uint, _ type: ValueType, offset: Int = 0) -> Node {
         let i = start.map { $0 + i } ?? i
         let inside = i.upTo(last), isSafe = inside.node.ref == i.node.ref && inside.node.bits == i.node.bits
         if !isSafe, Recording.with({ $0.tells }) { tell(i) }
@@ -39,15 +39,17 @@ extension Value where T == UInt32 {
         }
     }
     /// The same with values of another size.
-    func bound(stride n: Int) -> Memory {
+    package func bound(stride n: Int) -> Memory {
         if n == stride { return self }
         let all = count * uint(stride) / uint(n)
         return start != nil ? Memory(pointer: address(0, pointer.type.pointee), count: all, stride: n) : Memory(pointer: pointer, count: all, stride: n, number: number)
     }
+    /// An array that lies in a struct.
+    func row(_ i: uint, _ offset: Int, _ count: Int, _ stride: Int) -> Memory { Memory(pointer: address(i, ValueType(.uint8), offset: offset), count: uint(count), stride: stride) }
     /// The same with nothing left out in front.
-    var whole: Memory { start == nil ? self : Memory(pointer: address(0, pointer.type.pointee), count: count, stride: stride) }
+    package var whole: Memory { start == nil ? self : Memory(pointer: address(0, pointer.type.pointee), count: count, stride: stride) }
     /// What is behind `i`, as if nothing were before it.
-    func from(_ i: uint) -> Memory { var m = self; m.start = start.map { $0 + i } ?? i; m.count = select(i < count, count - i, 0); return m }
+    package func from(_ i: uint) -> Memory { var m = self; m.start = start.map { $0 + i } ?? i; m.count = select(i < count, count - i, 0); return m }
 }
 
 private func loaded<V: ShaderValue>(_ p: Node) -> V { V(.load, p) }
@@ -55,7 +57,8 @@ private func store<V: ShaderValue>(_ x: V, at p: Node) { Recording.add(.store, .
 
 /// What a shader gets from the host and only reads.
 public struct Reads<T>: Sendable {
-    let memory: Memory
+    package let memory: Memory
+    package init(memory m: Memory) { memory = m }
     public var count: uint { memory.count }
     /// Those from `i` on, as if nothing were before them.
     public func from(_ i: uint) -> Reads { Reads(memory: memory.from(i)) }
@@ -88,7 +91,8 @@ extension Writes where T: HostValue {
 
 /// What all threads read and write, anywhere. What one writes, others see only after a barrier; who writes to the same place last isn't known.
 public struct Shares<T>: Sendable {
-    let memory: Memory
+    package let memory: Memory
+    package init(memory m: Memory) { memory = m }
     public var count: uint { memory.count }
     public func from(_ i: uint) -> Shares { Shares(memory: memory.from(i)) }
     @_disfavoredOverload public subscript(i: uint) -> MutableElement<T> { MutableElement(memory: memory, index: i) }
@@ -106,7 +110,7 @@ extension Shares where T: HostAtomic {
 }
 
 /// Where a thread is, as a place that no other thread has.
-public struct Own: Sendable { let index: uint, position: uint2 }
+public struct Own: Sendable { package let index: uint, position: uint2 }
 
 extension Reads {
     /// The same memory as values of another type. What is left over at the end is left out.
@@ -134,6 +138,9 @@ extension Reads {
     public subscript<U: HostValue>(dynamicMember field: KeyPath<T, U>) -> U.Shader { @_transparent get { value(U.self, at: MemoryLayout<T>.offset(of: field)) } }
     @_disfavoredOverload public subscript<U>(dynamicMember field: KeyPath<T, U>) -> Element<U> { @_transparent get { part(at: MemoryLayout<T>.offset(of: field)) } }
     public subscript<U>(dynamicMember field: KeyPath<T, StoredArray<U>>) -> Reads<U> { @_transparent get { array(at: MemoryLayout<T>.offset(of: field)) } }
+    /// Several that lie in the struct itself.
+    public subscript<let n: Int, U>(dynamicMember field: KeyPath<T, InlineArray<n, U>>) -> Reads<U> { @_transparent get { row(at: MemoryLayout<T>.offset(of: field), count: n) } }
+    @usableFromInline func row<U>(at n: Int?, count: Int) -> Reads<U> { Reads(memory: memory.row(index, offset + (n ?? 0), count, MemoryLayout<U>.stride)) }
     @usableFromInline func array<U>(at n: Int?) -> Reads<U> {
         let start = offset + (n ?? 0), stride = MemoryLayout<U>.stride, type = ValueType.pointer(to: ValueType(.uint8), in: .device)
         let pointer = Recording.add(.load, type, memory.address(index, ValueType(.uint64), offset: start)), count: uint = loaded(memory.address(index, .uint, offset: start + 8))
@@ -149,6 +156,8 @@ extension Reads {
         @_transparent get { value(U.self, at: MemoryLayout<T>.offset(of: field)) }
         @_transparent nonmutating set { set(U.self, at: MemoryLayout<T>.offset(of: field), newValue) }
     }
+    public subscript<let n: Int, U>(dynamicMember field: KeyPath<T, InlineArray<n, U>>) -> Shares<U> { @_transparent get { row(at: MemoryLayout<T>.offset(of: field), count: n) } }
+    @usableFromInline func row<U>(at n: Int?, count: Int) -> Shares<U> { Shares(memory: memory.row(index, offset + (n ?? 0), count, MemoryLayout<U>.stride)) }
 }
 
 // MARK: Atomics

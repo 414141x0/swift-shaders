@@ -1,19 +1,57 @@
 // Shaders/Matrices.swift
+// Two kinds: small ones that turn and move things, and those of eight by eight numbers that a SIMD group multiplies together.
 
 import ShaderIR
 
-/// A matrix whose columns are vectors: for turning, scaling and moving.
-public struct Matrix<Column: FractionValue & VectorValue>: Sendable {
+/// A matrix of two to four columns. Its type says what it is multiplied with and what comes of it: `Matrix<float3, float4>` takes a `float4` and gives a `float3`.
+public struct Matrix<Column: FractionValue & VectorValue, Row: FractionValue & VectorValue>: Sendable where Column.Single == Row.Single {
+    /// As many as a row has numbers.
     public var columns: [Column]
-    /// As many columns as a column has numbers.
-    public init(_ columns: Column...) { precondition(columns.count == Int(Column.shaderType.lanes), "the matrix isn't a square"); self.columns = columns }
+    public init(columns: [Column]) { precondition(columns.count == Int(Row.shaderType.lanes), "a matrix has as many columns as a row has numbers"); self.columns = columns }
+    public init(_ columns: Column...) { self.init(columns: columns) }
+    /// Zeros, but for the line from the first number to the last.
+    public init(diagonal x: Column.Single) { columns = (0..<Int(Row.shaderType.lanes)).map { i in var c = Column(every: 0); if i < Int(Column.shaderType.lanes) { c[i] = x }; return c } }
+    /// Its columns, one after the other in memory. In a struct of the host they are an `InlineArray`: `float4x4(things[i].place)`.
+    public init<T: HostValue>(_ stored: Reads<T>) where T.Shader == Column { self.init(columns: (0..<Int(Row.shaderType.lanes)).map { stored[uint($0)] }) }
 
-    public static func * (m: Matrix, v: Column) -> Column { m.columns.indices.dropFirst().reduce(m.columns[0] * v[0]) { fma(m.columns[$1], Column(repeating: v[$1]), $0) } }
-    public static func * (a: Matrix, b: Matrix) -> Matrix { var c = a; c.columns = b.columns.map { a * $0 }; return c }
+    public subscript(column: Int) -> Column { get { columns[column] } set { columns[column] = newValue } }
+    public var transposed: Matrix<Row, Column> { Matrix<Row, Column>(columns: (0..<Int(Column.shaderType.lanes)).map { i in Row(lanes: columns.map { $0[i] }) }) }
+
+    public static func * (m: Self, v: Row) -> Column { m.columns.indices.dropFirst().reduce(m.columns[0] * v[0]) { fma(m.columns[$1], Column(repeating: v[$1]), $0) } }
+    public static func * (v: Column, m: Self) -> Row { Row(lanes: m.columns.map { dot(v, $0) }) }
+    public static func * <R>(a: Self, b: Matrix<Row, R>) -> Matrix<Column, R> { Matrix<Column, R>(columns: b.columns.map { a * $0 }) }
+    public static func * (m: Self, x: Column.Single) -> Self { Self(columns: m.columns.map { $0 * x }) }
+    public static func * (x: Column.Single, m: Self) -> Self { m * x }
+    public static func + (a: Self, b: Self) -> Self { Self(columns: zip(a.columns, b.columns).map { $0 + $1 }) }
+    public static func - (a: Self, b: Self) -> Self { Self(columns: zip(a.columns, b.columns).map { $0 - $1 }) }
+    public static prefix func - (m: Self) -> Self { Self(columns: m.columns.map { -$0 }) }
 }
-public typealias float2x2 = Matrix<float2>
-public typealias float3x3 = Matrix<float3>
-public typealias float4x4 = Matrix<float4>
+/// One that turns and moves things in space: the first three columns say where the axes go to, the last one how far all of it is moved.
+extension Matrix where Column == float3, Row == float4 {
+    /// Where a place goes to, and where a direction does, which isn't moved.
+    public func place(_ p: float3) -> float3 { columns[0] * p.x + columns[1] * p.y + columns[2] * p.z + columns[3] }
+    public func direction(_ d: float3) -> float3 { columns[0] * d.x + columns[1] * d.y + columns[2] * d.z }
+}
+/// By how much it makes things larger: areas with two columns, volumes with three. It is negative if it mirrors them.
+public func determinant<S>(_ m: Matrix<Vector<SIMD2<S>>, Vector<SIMD2<S>>>) -> Value<S> { let (a, b) = (m[0], m[1]); return a.x * b.y - a.y * b.x }
+public func determinant<S>(_ m: Matrix<Vector<SIMD3<S>>, Vector<SIMD3<S>>>) -> Value<S> { dot(m[0], cross(m[1], m[2])) }
+public func determinant<S>(_ m: Matrix<Vector<SIMD4<S>>, Vector<SIMD4<S>>>) -> Value<S> {
+    let (a, b, c, d) = (m[0].xyz, m[1].xyz, m[2].xyz, m[3].xyz), near = cross(a, b), far = cross(c, d)
+    let first = b * m[0].w - a * m[1].w, second = d * m[2].w - c * m[3].w
+    return dot(near, second) * -1 - dot(far, first)
+}
+public typealias float2x2 = Matrix<float2, float2>
+public typealias float2x3 = Matrix<float3, float2>
+public typealias float2x4 = Matrix<float4, float2>
+public typealias float3x2 = Matrix<float2, float3>
+public typealias float3x3 = Matrix<float3, float3>
+public typealias float3x4 = Matrix<float4, float3>
+public typealias float4x2 = Matrix<float2, float4>
+public typealias float4x3 = Matrix<float3, float4>
+public typealias float4x4 = Matrix<float4, float4>
+public typealias half2x2 = Matrix<half2, half2>
+public typealias half3x3 = Matrix<half3, half3>
+public typealias half4x4 = Matrix<half4, half4>
 
 /// Eight by eight numbers that the threads of a SIMD group hold and multiply together. All of them have to do the same with it.
 ///
@@ -34,27 +72,32 @@ public struct SIMDGroupMatrix<T: HostFraction>: ShaderValue {
 }
 public typealias float8x8 = SIMDGroupMatrix<Float>
 public typealias half8x8 = SIMDGroupMatrix<Float16>
+public typealias bfloat8x8 = SIMDGroupMatrix<BFloat16>
 
 extension Memory {
     /// Does something with the place of a matrix whose rows are `row` numbers apart, if there is room for one. It is moved back if it would lead beyond the end.
-    fileprivate func atMatrix(_ i: uint, _ type: ValueType, row: Int, _ body: (Node) -> Void) {
-        precondition(row >= 8, "rows of eight numbers would overlap")
-        let size = UInt32(7 * row + 8)
-        if count.node.isKnown, UInt64(i.largest) + UInt64(size) <= UInt64(count.node.bits.x) { return body(address(i, type)) }
-        let needed = uint(size)
-        If(count >= needed) { body(address(min(i, count - needed), type)) }
+    fileprivate func atMatrix(_ i: uint, _ type: ValueType, row: uint, _ body: (Node) -> Void) {
+        let size = row * 7 + 8
+        if count.node.isKnown, size.node.isKnown, UInt64(i.largest) + size.node.bits.x <= count.node.bits.x { return body(address(i, type)) }
+        If(count >= size) { body(address(min(i, count - size), type)) }
     }
-    fileprivate func matrix<T: HostFraction>(_ i: uint, row: Int) -> SIMDGroupMatrix<T> {
+    /// Rows of fewer than eight numbers would overlap.
+    fileprivate static func row(_ n: uint) -> uint { precondition(!n.node.isKnown || n.node.bits.x >= 8, "rows of eight numbers would overlap"); return max(n, 8) }
+    fileprivate func matrix<T: HostFraction>(_ i: uint, _ row: uint, _ isTransposed: Bool) -> SIMDGroupMatrix<T> {
         @Local var m = SIMDGroupMatrix<T>()
-        atMatrix(i, T.shaderType, row: row) { m = SIMDGroupMatrix(.call, $0, x: row, function: .matrixLoad) }
+        let row = Memory.row(row)
+        atMatrix(i, T.shaderType, row: row) { m = SIMDGroupMatrix(.call, $0, .none, row.node.isKnown ? .none : row.node, x: Int(row.node.bits.x), y: isTransposed ? 1 : 0, function: .matrixLoad) }
         return m
     }
 }
 extension Reads where T: HostFraction {
-    /// The matrix that starts at `i` and whose rows are `row` numbers apart. It is zero if there is no room for one.
-    public func matrix(at i: uint, row: Int) -> SIMDGroupMatrix<T> { memory.matrix(i, row: row) }
+    /// The matrix that starts at `i` and whose rows are `row` numbers apart, or the one that it is with rows and columns exchanged. It is zero if there is no room for one.
+    public func matrix(at i: uint, row: uint, transposed: Bool = false) -> SIMDGroupMatrix<T> { memory.matrix(i, row, transposed) }
 }
 extension Shares where T: HostFraction {
-    public func matrix(at i: uint, row: Int) -> SIMDGroupMatrix<T> { memory.matrix(i, row: row) }
-    public func setMatrix(_ m: SIMDGroupMatrix<T>, at i: uint, row: Int) { memory.atMatrix(i, T.shaderType, row: row) { Recording.add(.call, .nothing, m.node, $0, x: row, function: .matrixStore) } }
+    public func matrix(at i: uint, row: uint, transposed: Bool = false) -> SIMDGroupMatrix<T> { memory.matrix(i, row, transposed) }
+    public func setMatrix(_ m: SIMDGroupMatrix<T>, at i: uint, row: uint, transposed: Bool = false) {
+        let row = Memory.row(row)
+        memory.atMatrix(i, T.shaderType, row: row) { Recording.add(.call, .nothing, m.node, $0, row.node.isKnown ? .none : row.node, x: Int(row.node.bits.x), y: transposed ? 1 : 0, function: .matrixStore) }
+    }
 }

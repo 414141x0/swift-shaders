@@ -224,7 +224,7 @@ extension NumberValue {
     }
 }
 extension ShaderValue {
-    @usableFromInline init(_ op: Op, _ a: Node = .none, _ b: Node = .none, _ c: Node = .none, x: Int = 0, y: Int = 0, function: Function = .sin) {
+    @usableFromInline package init(_ op: Op, _ a: Node = .none, _ b: Node = .none, _ c: Node = .none, x: Int = 0, y: Int = 0, function: Function = .sin) {
         self.init(node: Recording.add(op, Self.shaderType, a, b, c, x: x, y: y, function: function))
     }
 }

@@ -6,16 +6,17 @@ import Sync
 
 /// Where a value comes from: a place in the program that is being written down, or bits that are known already.
 public struct Node: Sendable {
-    var ref = Ref.none, recording: UInt32 = 0
-    let type: ValueType
-    var bits = SIMD4<UInt64>.zero
-    @usableFromInline init(known type: ValueType, _ bits: SIMD4<UInt64>) { self.type = type; self.bits = bits }
+    package var ref = Ref.none, recording: UInt32 = 0
+    package let type: ValueType
+    package var bits = SIMD4<UInt64>.zero
+    @usableFromInline package init(known type: ValueType, _ bits: SIMD4<UInt64>) { self.type = type; self.bits = bits }
     fileprivate init(_ r: Ref, _ type: ValueType, _ recording: UInt32) { ref = r; self.type = type; self.recording = recording }
-    @usableFromInline static var none: Node { Node(known: .nothing, .zero) }
-    var isKnown: Bool { ref == Ref.none }
+    @usableFromInline package static var none: Node { Node(known: .nothing, .zero) }
+    package var isKnown: Bool { ref == Ref.none }
 }
 
-enum Recording {
+/// The program that is being written down, for all modules of this package.
+package enum Recording {
     private struct State { var recorder: Recorder?, serial: UInt32 = 0 }
     private static let turn = Mutex<Void>(()), state = Mutex(State())
 
@@ -33,14 +34,14 @@ enum Recording {
         }
     }
     /// Does something with the recorder.
-    static func with<R>(_ body: (inout Recorder) -> R) -> R {
+    package static func with<R>(_ body: (inout Recorder) -> R) -> R {
         state.withLock { s in
             guard s.recorder != nil else { preconditionFailure("values of a shader can only be used while the shader is written down") }
             return body(&s.recorder!)
         }
     }
     /// The same for something that gives a value.
-    static func node(_ type: ValueType, _ body: (inout Recorder) -> Ref) -> Node {
+    package static func node(_ type: ValueType, _ body: (inout Recorder) -> Ref) -> Node {
         state.withLock { s in
             guard s.recorder != nil else { preconditionFailure("values of a shader can only be used while the shader is written down") }
             return Node(body(&s.recorder!), type, s.serial)
@@ -54,13 +55,13 @@ enum Recording {
         }
         return n.type == .nothing ? .none : s.recorder!.constant(Constant(n.type, n.bits))
     }
-    static func ref(_ n: Node) -> Ref {
+    package static func ref(_ n: Node) -> Ref {
         state.withLock { s in
             guard s.recorder != nil else { preconditionFailure("values of a shader can only be used while the shader is written down") }
             return ref(n, &s)
         }
     }
-    @discardableResult static func add(_ op: Op, _ type: ValueType, _ a: Node = .none, _ b: Node = .none, _ c: Node = .none, x: Int = 0, y: Int = 0, function: Function = .sin) -> Node {
+    @discardableResult package static func add(_ op: Op, _ type: ValueType, _ a: Node = .none, _ b: Node = .none, _ c: Node = .none, x: Int = 0, y: Int = 0, function: Function = .sin) -> Node {
         if let known = folded(op, type, a, b, c, function) { return known }
         return state.withLock { s in
             guard s.recorder != nil else { preconditionFailure("values of a shader can only be used while the shader is written down") }
@@ -68,7 +69,7 @@ enum Recording {
             return Node(s.recorder!.add(Instruction(op, type, i, j, k, x: Int32(truncatingIfNeeded: x), y: Int32(truncatingIfNeeded: y), function: function)), type, s.serial)
         }
     }
-    @discardableResult static func add(_ op: Op, _ type: ValueType, _ a: Node, _ b: Node = .none, _ c: Node = .none, many: [Node]) -> Node {
+    @discardableResult package static func add(_ op: Op, _ type: ValueType, _ a: Node, _ b: Node = .none, _ c: Node = .none, many: [Node]) -> Node {
         state.withLock { s in
             guard s.recorder != nil else { preconditionFailure("values of a shader can only be used while the shader is written down") }
             let (i, j, k) = (ref(a, &s), ref(b, &s), ref(c, &s)), rest = many.map { ref($0, &s) }
