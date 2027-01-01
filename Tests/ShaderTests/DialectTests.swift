@@ -1,5 +1,6 @@
 import Metal
 import ShaderDialect
+import ShaderIR
 import Shaders
 import Testing
 
@@ -52,6 +53,68 @@ import Testing
 
         let k = Shader.kernel("kinds") { p in let from = p.reads(float.self), to = p.writes(float.self); to[p.own] = Self.kind(from[p.index]) }
         #expect(try Machine.shared.run(k, threads: 5, [floats([-3, 0.2, 1.2, 3.5, 7.5]), floats([0, 0, 0, 0, 0])])[1].floats.prefix(5) == [-1, 0.5, 1.5, 4, 7])
+    }
+    /// Every way to ask for a number. `twice` is known while the shader is written down.
+    @OnGPU private static func kinds(_ n: uint, twice: Int) -> uint {
+        var all = uint(0)
+        switch n {
+        case 0: all = 7
+        case 1, 2:
+            all = 20
+            if n == 2 { all += 1 }
+        case 5..<8: all = 50 + n
+        case 9:
+            for i in 0..<10 { if i == 3 { break }; all += i }
+        case 12: return 1000
+        default: break
+        }
+        switch twice {
+        case 2: all *= 2
+        default: all *= 3
+        }
+        switch n % 4 + 1 {
+        case 1: all += 100
+        case 2: all += 200
+        case 3: all += 300
+        default: all += 400
+        }
+        return all + switch n { case 3: 1; case 4: 2; case 5: 3; default: 4 }
+    }
+    @OnGPU private static func named(_ n: uint) -> float {
+        switch n {
+        case 0: 0.5
+        case 1: if n > 0 { 1.5 } else { 9 }
+        case 2...3: 2.5
+        default: 4.5
+        }
+    }
+    @Test func numbersToChooseFrom() throws {
+        let shader = Shader.kernel("kinds") { p in
+            let to = p.writes(uint.self), names = p.writes(float.self)
+            to[p.own] = Self.kinds(p.index, twice: 2)
+            names[p.own] = Self.named(p.index)
+        }
+        let out = try Machine.shared.run(shader, threads: 16, [.buffer([UInt32](repeating: 0, count: 16)), floats([Float](repeating: 0, count: 16))])
+        for n in 0..<16 as Range<UInt32> {
+            var all: UInt32 = 0
+            switch n { case 0: all = 7; case 1: all = 20; case 2: all = 21; case 5..<8: all = 50 + n; case 9: all = 3; default: break }
+            all = all * 2 + [100, 200, 300, 400][Int(n % 4)] + (n == 3 ? 1 : n == 4 ? 2 : n == 5 ? 3 : 4)
+            #expect(out[0][Int(n)] == (n == 12 ? 1000 : all), "\(n)")
+            #expect(out[1].floats[Int(n)] == (n == 0 ? 0.5 : n == 1 ? 1.5 : n < 4 ? 2.5 : 4.5), "\(n)")
+        }
+    }
+    @Test func chainsOfQuestionsAreAskedAtOnce() {
+        func program(_ answers: Int) -> Program {
+            Shader.kernel("chain") { p in
+                let to = p.writes(uint.self), n = p.value(uint.self)
+                func ask(_ i: Int) { if i < answers { If(n == uint(i) || n == uint(i + 100)) { to[p.own] = uint(i * i) } else: { ask(i + 1) } } else { to[p.own] = 1 } }
+                ask(0)
+            }.program
+        }
+        let one = program(1).instructions, many = program(5).instructions
+        #expect(one.count { $0.op == .choose } == 0 && one.count { $0.op == .branch } == 1)
+        #expect(many.count { $0.op == .choose } == 1 && many.count { $0.op == .branch } == 0 && many.count { $0.op == .equal } == 0)
+        #expect(many.first { $0.op == .choose }?.y == 21 && program(5).blockCount == many.count { $0.op == .block })
     }
     @Test func loopsAndBranches() throws {
         let out = try Machine.shared.run(Shader.kernel("sums") { Self.sums($0, offsets: [1, 2, 30, 5]) }, threads: 4, [floats([Float](repeating: 0, count: 12))])[0].floats

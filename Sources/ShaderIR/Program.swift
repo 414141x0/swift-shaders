@@ -33,10 +33,12 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
     case barrier, discard
     // Blocks. `x` is a label; a branch goes to `x` if `a`, else to `y`.
     case block, jump, branch, leave, phi
+    /// Goes where the number `a` says. The operands are the label for all others, and then each number with its label. `Program.gatherChoices` makes it of branches.
+    case choose
 
     /// Whether it does something besides making a value.
     @inlinable public var hasEffect: Bool {
-        switch self { case .store, .atomic, .writeTexture, .setMesh, .barrier, .discard, .block, .jump, .branch, .leave: true; default: false }
+        switch self { case .store, .atomic, .writeTexture, .setMesh, .barrier, .discard, .block, .jump, .branch, .choose, .leave: true; default: false }
     }
     @inlinable public var takesMany: Bool { self == .phi || self == .leave || self == .sample || self == .readTexture || self == .writeTexture }
 }

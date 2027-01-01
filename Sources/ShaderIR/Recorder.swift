@@ -316,6 +316,7 @@ public struct Recorder: Sendable {
         }
         // What isn't needed becomes nothing.
         for i in program.instructions.indices where !needed[i] { program.instructions[i] = Instruction(.add, .nothing) }
+        program.gatherChoices()
         return program
     }
 }

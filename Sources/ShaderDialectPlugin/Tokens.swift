@@ -20,6 +20,8 @@ indirect enum Piece {
     var isBraces: Bool { if case .group(let open, _, _) = self { open.text == "{" } else { false } }
     func isWord(_ w: String) -> Bool { if case .token(let t) = self { t.kind == .word && t.text == w } else { false } }
     func isSign(_ s: String) -> Bool { if case .token(let t) = self { t.kind == .sign && t.text == s } else { false } }
+    /// Whether the word is somewhere in it.
+    func contains(_ w: String) -> Bool { if case .group(_, let all, _) = self { all.contains { $0.contains(w) } } else { isWord(w) } }
     var inside: [Piece] { if case .group(_, let all, _) = self { all } else { [] } }
 }
 

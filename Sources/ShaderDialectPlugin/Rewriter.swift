@@ -4,8 +4,10 @@
 struct Rewriter {
     /// What `return` is where one is: that of Swift, a mistake in a closure, something that changes how the whole body is written, or a call of `give` or `leave`.
     private enum Return { case plain, impossible, early, gives, leaves }
+    /// What `break` leaves: a loop, a `switch` of Swift, or one of the GPU, which can't be left from inside.
+    private enum Break { case loop, ofSwift, impossible }
     /// What is around a place.
-    private struct Around { var returns = Return.plain, isClosure = false, isInSwitch = false, isValue = false }
+    private struct Around { var returns = Return.plain, breaks = Break.loop, isClosure = false, isValue = false }
 
     /// The new body of a function, with its braces.
     static func body(of function: String) throws(Mistake) -> String {
@@ -20,6 +22,13 @@ struct Rewriter {
         return type == "Void" || type == "()" ? nil : type
     }
     private func body(_ all: ArraySlice<Piece>, result: String?) throws(Mistake) -> String {
+        // One `if` or `switch` and nothing else is what the function gives.
+        if result != nil, let first = all.first, first.isWord("if") || first.isWord("switch"), !all.contains(where: { $0.contains("return") }) {
+            var i = all.startIndex, around = Around()
+            around.isValue = true
+            let value = first.isWord("if") ? try choice(all, &i, around, isValue: true) : try cases(all, &i, around, isValue: true)
+            if let value, i == all.endIndex { return first.first.space + value }
+        }
         do throws(Mistake) { return try statements(all, Around()) } catch { guard error.isEarly else { throw error } }
         if let result { return " return Function { (give: Give<\(result)>) in" + (try statements(all, Around(returns: .gives))) + "\n}" }
         return " Scope { leave in" + (try statements(all, Around(returns: .leaves))) + "\n}"
@@ -45,25 +54,28 @@ struct Rewriter {
                 i = braces + 1
             case "while":
                 let braces = try braces(all, after: i)
-                out += space + "While(" + (try conditions(all[(i + 1)..<braces], around)) + ")" + (try branch(all[braces], around))
+                out += space + "While(" + (try conditions(all[(i + 1)..<braces], around)) + ")" + (try branch(all[braces], around, isLoop: true))
                 i = braces + 1
             case "repeat":
                 guard i + 2 < all.endIndex, all[i + 1].isBraces, all[i + 2].isWord("while") else { throw Mistake(message: "`while` is missing", place: here) }
                 let end = self.end(all, i + 3)
-                out += space + "Repeat(" + (try branch(all[i + 1], around)).trimmed + ", while: " + (try expression(all[(i + 3)..<end], around)).trimmed + ")"
+                out += space + "Repeat(" + (try branch(all[i + 1], around, isLoop: true)).trimmed + ", while: " + (try expression(all[(i + 3)..<end], around)).trimmed + ")"
                 i = end
             case "for":
                 let braces = try braces(all, after: i), range = all[(i + 1)..<braces], condition = range.firstIndex { $0.isWord("where") }
                 guard let word = range.firstIndex(where: { $0.isWord("in") }), !range.contains(where: { $0.isWord("case") }) else { throw Mistake(message: "the GPU only knows `for x in all`", place: here) }
-                let inside = try statements(all[braces].inside[...], within(around)) + Self.end, end = Self.close(all[braces])
+                let inside = try statements(all[braces].inside[...], within(around, isLoop: true)) + Self.end, end = Self.close(all[braces])
                 out += space + "For(" + (try expression(range[(word + 1)..<(condition ?? range.endIndex)], around)).trimmed + ") { \(Self.text(range[..<word]).trimmed) in"
                 if let condition { out += " If(" + (try expression(range[(condition + 1)...], around)).trimmed + ") {" + inside + "}" + end } else { out += inside + end }
                 i = braces + 1
-            case "break" where around.isInSwitch:
-                out += space + "break"
+            case "break" where around.breaks == .ofSwift, "fallthrough" where around.breaks == .ofSwift:
+                out += space + all[i].text
                 i += 1
+            case "break" where around.breaks == .impossible && !isLabelled(all, i):
+                throw Mistake(message: "a `switch` of the GPU can't be left from inside: turn the condition around", place: here)
+            case "fallthrough": throw Mistake(message: "the GPU has no `fallthrough`: put both numbers into one `case`", place: here)
             case "break", "continue":
-                if i + 1 < all.endIndex, all[i + 1].isKeyword, !all[i + 1].first.beginsLine { throw Mistake(message: "only the innermost loop can be left like this. Use `Scope { leave in … }` for others", place: here) }
+                if isLabelled(all, i) { throw Mistake(message: "only the innermost loop can be left like this. Use `Scope { leave in … }` for others", place: here) }
                 out += space + (all[i].text == "break" ? "Break()" : "Continue()")
                 i += 1
             case "return":
@@ -85,9 +97,10 @@ struct Rewriter {
                 out += Self.text(all[i..<braces]) + Self.open(all[braces]) + (try body(all[braces].inside[...], result: Self.result(all[i..<braces]))) + Self.close(all[braces])
                 i = braces + 1
             case "switch":
+                if let choice = try cases(all, &i, around, isValue: around.isValue && i == all.startIndex) { out += space + choice; continue }
                 let braces = try braces(all, after: i)
                 var inner = around
-                inner.isInSwitch = true
+                inner.breaks = .ofSwift
                 out += space + "switch" + (try expression(all[(i + 1)..<braces], around)) + Self.open(all[braces]) + (try statements(all[braces].inside[...], inner)) + Self.close(all[braces])
                 i = braces + 1
             case "case", "default":
@@ -122,17 +135,48 @@ struct Rewriter {
         let next = all[i].first.space + (try choice(all, &i, around, isValue: isValue))
         return out + (isOfSwift ? next : " {" + next + (isValue ? "" : Self.end) + " }")
     }
-    private func branch(_ p: Piece, _ around: Around, isValue: Bool = false) throws(Mistake) -> String {
+    /// A `switch` that asks for numbers, which may be one of the GPU. It becomes one `If` after the other, which the compiler puts together again. Gives nothing if it is one of Swift.
+    private func cases(_ all: ArraySlice<Piece>, _ i: inout Int, _ around: Around, isValue: Bool) throws(Mistake) -> String? {
+        let braces = try braces(all, after: i), inside = all[braces].inside[...], subject = all[(i + 1)..<braces]
+        let starts = inside.indices.filter { inside[$0].isKeyword && (inside[$0].isWord("case") || inside[$0].isWord("default")) && !isName(inside, $0) }
+        var parts: [(answers: [String], body: ArraySlice<Piece>)] = []
+        for (n, s) in starts.enumerated() {
+            let colon = inside[s...].firstIndex { $0.isSign(":") } ?? s, answers = inside[(s + 1)..<colon]
+            guard !isOfSwift(answers), !answers.contains(where: { p in ["is", "as", "where", "_"].contains { p.isWord($0) } }) else { return nil }
+            let each = answers.split { $0.isSign(",") }
+            guard each.allSatisfy({ !$0[$0.startIndex].isSign(".") && !$0[$0.startIndex].text.hasPrefix("\"") }) else { return nil }
+            parts.append((try each.map { a throws(Mistake) in try expression(a, around).trimmed }, inside[(colon + 1)..<(n + 1 < starts.count ? starts[n + 1] : inside.endIndex)]))
+        }
+        guard parts.count > 1, parts[parts.count - 1].answers.isEmpty else { return nil }
         var inner = within(around)
+        inner.breaks = .impossible; inner.isValue = isValue
+        let what = (try expression(subject, around)).trimmed, isSimple = subject.allSatisfy { $0.isKeyword || $0.isSign(".") }, name = isSimple ? what : "__what"
+        var out = "", closing = ""
+        for p in parts {
+            // A `break` at the end says only that there is nothing more.
+            let body = p.body.last?.isWord("break") == true ? p.body.dropLast() : p.body, text = body.isEmpty ? " return" : (try statements(body, inner)) + (isValue ? "" : Self.end)
+            if p.answers.isEmpty { out += text } else {
+                out += " If(" + p.answers.map { "Is(\(name), \($0))" }.joined(separator: " || ") + ") {" + text + " } else: {"
+                closing += (isValue || closing.isEmpty ? "" : Self.end) + " }"
+            }
+        }
+        out += closing + Self.close(all[braces]).dropLast()
+        i = braces + 1
+        if isSimple { return out.trimmed }
+        return isValue ? "({ let __what = \(what); return\(out) })()" : "do { let __what = \(what);\(out) }"
+    }
+    private func branch(_ p: Piece, _ around: Around, isValue: Bool = false, isLoop: Bool = false) throws(Mistake) -> String {
+        var inner = within(around, isLoop: isLoop)
         inner.isValue = isValue
         return Self.open(p) + (try statements(p.inside[...], inner)) + (isValue ? "" : Self.end) + Self.close(p)
     }
     /// Makes a closure one of several statements. Swift looks at those one by one, and at one that is a single expression together with everything around it, which can take forever.
     private static let end = "; return"
     /// What is around something in a block that the GPU may leave out.
-    private func within(_ around: Around) -> Around {
+    private func within(_ around: Around, isLoop: Bool = false) -> Around {
         var a = around
-        a.isInSwitch = false; a.isValue = false
+        a.isValue = false
+        if isLoop { a.breaks = .loop } else if a.breaks == .ofSwift { a.breaks = .impossible }
         if case .plain = a.returns { a.returns = a.isClosure ? .impossible : .early }
         return a
     }
@@ -202,6 +246,10 @@ struct Rewriter {
         var out = "", i = all.startIndex
         while i < all.endIndex {
             if all[i].isWord("if"), !isName(all, i) { out += all[i].first.space + (try choice(all, &i, around, isValue: true)); continue }
+            if all[i].isWord("switch"), !isName(all, i) {
+                let space = all[i].first.space
+                if let choice = try cases(all, &i, around, isValue: true) { out += space + choice; continue }
+            }
             if case .group(let open, let inside, let close) = all[i] {
                 out += open.space + open.text + (try all[i].isBraces ? closure(inside[...]) : expression(inside[...], around)) + close.space + close.text
             } else { out += Self.text(all[i]) }
@@ -216,6 +264,8 @@ struct Rewriter {
     }
 
     // MARK: Where things end
+
+    private func isLabelled(_ all: ArraySlice<Piece>, _ i: Int) -> Bool { i + 1 < all.endIndex && all[i + 1].isKeyword && !all[i + 1].first.beginsLine }
 
     /// Whether the word there is a name, as in `f(for: x)` or `.in`.
     private func isName(_ all: ArraySlice<Piece>, _ i: Int) -> Bool {

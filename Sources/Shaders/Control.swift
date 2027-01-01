@@ -40,6 +40,12 @@ public func If<V: ShaderValue>(_ condition: bool, _ yes: () -> V, `else` no: () 
 public func If(_ condition: Bool, _ yes: () -> Void, `else` no: () -> Void = {}) { if condition { yes() } else { no() } }
 public func If<V: ShaderValue>(_ condition: Bool, _ yes: () -> V, `else` no: () -> V) -> V { if condition { yes() } else { no() } }
 
+/// What `case` asks in a `switch` of an `@OnGPU` function.
+public func Is<T: HostNumber>(_ x: Value<T>, _ y: Value<T>) -> bool { x == y }
+public func Is<T: HostInteger>(_ x: Value<T>, _ range: Steps<T>) -> bool { x >= range.first && x < range.end }
+@_disfavoredOverload public func Is<T: Equatable>(_ x: T, _ y: T) -> Bool { x == y }
+@_disfavoredOverload public func Is<R: RangeExpression>(_ x: R.Bound, _ range: R) -> Bool { range.contains(x) }
+
 /// Once, and again while the condition is so.
 public func Repeat(_ body: () -> Void, while condition: @autoclosure () -> bool) { repeated(while: { true }, body) { If(!condition()) { Break() } } }
 

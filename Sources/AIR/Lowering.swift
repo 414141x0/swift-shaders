@@ -148,6 +148,11 @@ struct Lowering {
         case .block, .phi: return values[0]
         case .jump: put(11, [.number(blocks[Int(i.x)])]); return values[0]
         case .branch: put(11, [.number(blocks[Int(i.x)]), .number(blocks[Int(i.y)]), .back(value(i.a, &m))]); return values[0]
+        case .choose:
+            var all: [Operand] = [.number(m.type(type(i.a))), .back(value(i.a, &m)), .number(blocks[Int(program.operands[Int(i.x)].rawValue)])]
+            for k in stride(from: Int(i.x) + 1, to: Int(i.x + i.y), by: 2) { all += [.value(value(program.operands[k], &m)), .number(blocks[Int(program.operands[k + 1].rawValue)])] }
+            put(12, all)
+            return values[0]
         case .leave:
             if i.y == 0 { put(10, []) } else if i.y == 1 { put(10, [.back(value(program.operands[Int(i.x)], &m))]) } else {
                 var all = m.undefined(Lowering.resultType(program, &m))
