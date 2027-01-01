@@ -101,7 +101,7 @@ What comes out is as fast as what Apple's compiler makes: the kernels of swift-g
 | Module | |
 | --- | --- |
 | `Shaders` | the language |
-| `ShaderDialect` | `@OnGPU`. Its plugin is 550 lines without swift-syntax, and takes seconds to compile |
+| `ShaderDialect` | `@OnGPU`. Its plugin is 600 lines without swift-syntax, and takes seconds to compile |
 | `ShaderShapes` | shapes and light |
 | `ShaderIR` | the program as data. For another GPU, read this |
 | `AIR` | programs as libraries for Metal: `AIR.library([shader.program])` |
