@@ -1,0 +1,15 @@
+{
+  "originHash" : "8096dc8d25bcd1ae10850d6207222d35c6a7b9ec11040280d33bc8b1418bc64b",
+  "pins" : [
+    {
+      "identity" : "swift-sync",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/414141x0/swift-sync",
+      "state" : {
+        "revision" : "caaf5fe34189416a2aa48ee43086c3d503fc1f18",
+        "version" : "0.2.1"
+      }
+    }
+  ],
+  "version" : 3
+}

@@ -1,0 +1,79 @@
+// Shaders/Control.swift
+// What is done only sometimes, or again and again. Swift's own `if` and `for` are for what is known while the shader is written down:
+// a `for` of Swift writes its body many times, and an `if` of Swift leaves out what isn't needed. `If` and `For` are for the GPU.
+
+import ShaderIR
+
+/// A variable of a shader: `@Local var sum: float = 0`.
+@propertyWrapper public struct Local<V: ShaderValue>: Sendable {
+    private let number: Int
+    public init(wrappedValue: V) {
+        let start = Recording.ref(wrappedValue.node)
+        number = Recording.with { $0.variable(start) }
+    }
+    public var wrappedValue: V {
+        get { let n = number; return V(node: Recording.node(V.shaderType) { $0.value(ofVariable: n) }) }
+        nonmutating set { let r = Recording.ref(newValue.node), n = number; Recording.with { $0.assign(r, toVariable: n) } }
+    }
+}
+
+public func If(_ condition: bool, _ yes: () -> Void, `else` no: () -> Void = {}) {
+    let c = Recording.ref(condition.node)
+    var choice = Recording.with { $0.beginChoice(c) }
+    yes()
+    Recording.with { $0.otherwise(&choice) }
+    no()
+    Recording.with { [choice] in $0.endChoice(choice) }
+}
+
+/// Again and again while the condition is so.
+public func While(_ condition: @autoclosure () -> bool, _ body: () -> Void) { repeated(while: condition, body) {} }
+
+private func repeated(while condition: () -> bool, _ body: () -> Void, next: () -> Void) {
+    let loop = Recording.with { $0.beginLoop() }
+    If(!condition()) { Break() }
+    body()
+    Recording.with { $0.nextRound() }
+    next()
+    Recording.with { $0.endLoop(loop) }
+}
+
+/// From one whole number to another.
+public struct Steps<T: HostInteger>: Sendable {
+    var first: Value<T>, end: Value<T>, step: Value<T>
+    /// Every `n`th of them.
+    public func by(_ n: Value<T>) -> Steps { Steps(first: first, end: end, step: n) }
+}
+extension Value where T: HostInteger {
+    @_disfavoredOverload public static func ..< (a: Value, b: Value) -> Steps<T> { Steps(first: a, end: b, step: 1) }
+    @_disfavoredOverload public static func ... (a: Value, b: Value) -> Steps<T> { Steps(first: a, end: b + 1, step: 1) }
+}
+/// For each number, one after the other.
+public func For<T>(_ steps: Steps<T>, _ body: (Value<T>) -> Void) {
+    @Local var i = steps.first
+    repeated(while: { i < steps.end }) { body(i) } next: { i += steps.step }
+}
+
+/// Leaves the innermost loop, or goes on with its next round.
+public func Break() { Recording.with { $0.leave() } }
+public func Continue() { Recording.with { $0.again() } }
+
+/// A piece of a shader that gives a value, and can do so from anywhere inside: `Function { give in If(x < 0) { give(0) }; give(sqrt(x)) }`.
+public func Function<V: ShaderValue>(_ body: (Give<V>) -> Void) -> V {
+    @Local var result = V(node: Node(known: V.shaderType, .zero))
+    Scope { body(Give(result: _result, leave: $0)) }
+    return result
+}
+/// A piece that can be left from anywhere inside.
+public func Scope(_ body: (Leave) -> Void) {
+    body(Leave(number: Recording.with { $0.beginScope() }))
+    Recording.with { $0.endScope() }
+}
+public struct Leave: Sendable {
+    let number: Int
+    public func callAsFunction() { let n = number; Recording.with { $0.leave(n) } }
+}
+public struct Give<V: ShaderValue>: Sendable {
+    let result: Local<V>, leave: Leave
+    public func callAsFunction(_ x: V) { result.wrappedValue = x; leave() }
+}

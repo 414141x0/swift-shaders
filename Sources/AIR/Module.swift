@@ -1,0 +1,259 @@
+// AIR/Module.swift
+// The parts of a module of LLVM: types, constants, functions and metadata, and how they are written down.
+// It is the form with typed pointers, which is the only one that Apple's drivers read.
+
+import ShaderIR
+
+/// A value, before anybody knows its number: that depends on how many there are of each kind.
+struct Value: Equatable {
+    enum Kind: UInt64 { case global, function, constant, parameter, result }
+    var bits: UInt64
+    init(_ k: Kind, _ n: Int) { bits = k.rawValue << 32 | UInt64(n) }
+    var kind: Kind { Kind(rawValue: bits >> 32 & 7) ?? .global }
+    var index: Int { Int(bits & 0xFFFF_FFFF) }
+}
+
+/// An operand of a record: a number, a value by its own number, or by how far back it is (or, of a `phi`, ahead).
+enum Operand { case number(Int), value(Value), back(Value), away(Value) }
+
+/// A part of a piece of metadata.
+enum Part { case text(String), number(Int), node(Int), value(Int, Value) }
+
+struct Record { var code: Int, makesValue = false, operands: [Operand] }
+
+struct Module {
+    // MARK: Types
+
+    private var types: [(code: Int, operands: [Int], name: String)] = []
+    private var known: [UInt64: Int] = [:]
+
+    private mutating func type(_ code: Int, _ operands: [Int], name: String = "") -> Int {
+        // Most types are asked for through `type(_: ValueType)`, which remembers.
+        if name.isEmpty, let i = types.lastIndex(where: { $0.code == code && $0.operands == operands && $0.name.isEmpty }) { return i }
+        types.append((code, operands, name))
+        return types.count - 1
+    }
+    mutating func remembered(_ key: UInt64, _ make: (inout Module) -> Int) -> Int {
+        if let i = known[key] { return i }
+        let i = make(&self)
+        known[key] = i
+        return i
+    }
+    mutating func type(_ t: ValueType) -> Int {
+        remembered(UInt64(t.key)) { m in
+            switch t.form {
+            case .nothing: return m.type(2, [])
+            case .number:
+                let one = switch t.scalar {
+                case .bool: m.type(7, [1])
+                case .int8, .uint8: m.type(7, [8])
+                case .int16, .uint16: m.type(7, [16])
+                case .int32, .uint32: m.type(7, [32])
+                case .int64, .uint64: m.type(7, [64])
+                case .half: m.type(10, [])
+                case .float: m.type(3, [])
+                }
+                return t.lanes == 1 ? one : m.type(12, [Int(t.lanes), one])
+            case .pointer: return m.pointer(to: m.type(t.pointee), t.space)
+            case .texture:
+                let name = switch t.shape { case .flat: "struct._texture_2d_t"; case .layers: "struct._texture_2d_array_t"; case .cube: "struct._texture_cube_t"; case .volume: "struct._texture_3d_t" }
+                return m.type(8, [m.opaque(name, UInt64(t.shape.rawValue)), 1])
+            case .sampler: return m.type(8, [m.opaque("struct._sampler_t", 9), 2])
+            case .matrix: return m.type(12, [64, m.type(t.lane)])
+            }
+        }
+    }
+    private mutating func opaque(_ name: String, _ n: UInt64) -> Int { remembered(1 << 40 | n) { $0.type(6, [0], name: name) } }
+    mutating func pointer(to t: Int, _ space: Space) -> Int { type(8, [t, space.number]) }
+    mutating func array(of t: Int, _ count: Int) -> Int { type(11, [count, t]) }
+    mutating func structure(_ fields: [Int], packed: Bool) -> Int { type(18, [packed ? 1 : 0] + fields) }
+    mutating func function(_ result: Int, _ parameters: [Int]) -> Int { type(21, [0, result] + parameters) }
+
+    // MARK: Constants
+
+    private var constants: [(type: Int, code: Int, operands: [Operand])] = [], numbers: [NumberKey: Int] = [:]
+    private struct NumberKey: Hashable { var type: UInt32, bits: SIMD4<UInt32> }
+
+    private mutating func constant(_ type: Int, _ code: Int, _ operands: [Operand]) -> Value { constants.append((type, code, operands)); return Value(.constant, constants.count - 1) }
+    mutating func constant(_ c: Constant) -> Value {
+        let key = NumberKey(type: c.type.key, bits: c.bits)
+        if let i = numbers[key] { return Value(.constant, i) }
+        let t = type(c.type), scalar = c.type.scalar
+        let v: Value
+        if c.isZero { v = constant(t, 2, []) } else if c.type.lanes == 1 {
+            v = scalar.isFloat ? constant(t, 6, [.number(Int(c.bits.x))]) : constant(t, 4, [.number(Int(truncatingIfNeeded: UInt64(signed: c.signed)))])
+        } else if scalar == .bool {
+            let lanes = (0..<Int(c.type.lanes)).map { Operand.value(constant(Constant(.bool, [c.bits[$0], 0, 0, 0]))) }
+            v = constant(t, 7, lanes)
+        } else { v = constant(t, 22, (0..<Int(c.type.lanes)).map { .number(Int(c.bits[$0])) }) }
+        numbers[key] = v.index
+        return v
+    }
+    mutating func int(_ x: Int) -> Value { constant(.uint(UInt32(truncatingIfNeeded: x))) }
+    mutating func wide(_ x: Int) -> Value { let b = UInt64(truncatingIfNeeded: x); return constant(Constant(ValueType(.int64), [UInt32(truncatingIfNeeded: b), UInt32(truncatingIfNeeded: b >> 32), 0, 0])) }
+    mutating func pair(_ x: Int, _ y: Int) -> Value { pair(of: type(ValueType(.int64, 2)), x, y) }
+    mutating func pair(of t: Int, _ x: Int, _ y: Int) -> Value { constant(t, 22, [.number(x), .number(y)]) }
+    mutating func flag(_ x: Bool) -> Value { constant(Constant(.bool, [x ? 1 : 0, 0, 0, 0])) }
+    mutating func zero(_ t: ValueType) -> Value { constant(Constant(t, .zero)) }
+    mutating func undefined(_ t: Int) -> Value { Value(.constant, remembered(2 << 40 | UInt64(t)) { $0.constant(t, 3, []).index }) }
+
+    // MARK: Functions and what is outside of them
+
+    /// What a function that the GPU brings with it does, so that calls can be moved or left out.
+    enum Effect: Int { case none, reads, samples, writes, threads, changes }
+    private(set) var functions: [(name: String, type: Int, effect: Int, isOurs: Bool)] = [], declared: [UInt64: (Value, Int)] = [:]
+    private var globals: [(type: Int, space: Space, start: Value?, isConstant: Bool, alignment: Int, name: String)] = []
+
+    mutating func define(_ name: String, type: Int) -> Value { functions.append((name, type, 0, true)); return Value(.function, functions.count - 1) }
+    /// A function of the GPU, with its type. `key` is its own.
+    mutating func declared(_ key: UInt64, _ effect: Effect, _ result: Int, _ parameters: [Int], _ name: () -> String) -> (Value, Int) {
+        if let f = declared[key] { return f }
+        let t = function(result, parameters)
+        functions.append((name(), t, effect.rawValue + 1, false))
+        let f = (Value(.function, functions.count - 1), t)
+        declared[key] = f
+        return f
+    }
+    /// Gives a pointer to it.
+    mutating func global(_ type: Int, _ space: Space, start: Value?, isConstant: Bool, alignment: Int, name: String) -> Value {
+        globals.append((type, space, start, isConstant, alignment, name))
+        return Value(.global, globals.count - 1)
+    }
+    /// A sampler that is known, as its 64 bits say it.
+    mutating func sampler(_ bits: UInt64) -> Value {
+        if let s = samplers.first(where: { $0.bits == bits }) { return s.value }
+        let pair = array(of: type(ValueType(.int64)), 2), t = pointer(to: pair, .constant)
+        let start = constant(pair, 22, [.number(Int(truncatingIfNeeded: bits)), .number(0)])
+        let g = global(pair, .constant, start: start, isConstant: true, alignment: 8, name: "__air_sampler_state.\(samplers.count)")
+        let value = constant(type(.sampler), 11, [.number(11), .number(t), .value(g)])
+        samplers.append((bits, value, node([.text("air.sampler_state"), .value(t, g)])))
+        return value
+    }
+    private var samplers: [(bits: UInt64, value: Value, node: Int)] = []
+
+    // MARK: Metadata
+
+    private var metadata: [(code: Int, text: String, operands: [Operand])] = [], named: [(name: String, nodes: [Int])] = []
+
+    mutating func node(_ parts: [Part]) -> Int {
+        let operands = parts.map { p -> Operand in
+            switch p {
+            case .text(let s): metadata.append((1, s, []))
+            case .number(let n): let v = int(n); metadata.append((2, "", [.number(type(.uint)), .value(v)]))
+            case .value(let t, let v): metadata.append((2, "", [.number(t), .value(v)]))
+            case .node(let n): return .number(n + 1)
+            }
+            return .number(metadata.count)
+        }
+        metadata.append((3, "", operands))
+        return metadata.count - 1
+    }
+    mutating func name(_ n: String, _ nodes: [Int]) { if !nodes.isEmpty { named.append((n, nodes)) } }
+
+    // MARK: Writing
+
+    /// The whole module, wrapped as Apple's tools do it.
+    mutating func written(_ bodies: [Body], triple: String) -> [UInt8] {
+        name("air.sampler_states", samplers.map(\.node))
+        // What records refer to has to be there before they are written.
+        let void = type(.nothing), label = type(5, []), meta = type(16, [])
+        var s = BitStream()
+        for x in [0x42, 0x43, 0xC0, 0xDE] as [UInt64] { s.put(x, 8) }
+        s.beginBlock(13, width: 5); s.record(1, text: "LLVM"); s.record(2, [0]); s.endBlock()
+        s.beginBlock(8)
+        s.record(1, [1])
+        writeAttributes(&s)
+        s.beginBlock(17); s.record(1, [types.count])
+        for t in types { if !t.name.isEmpty { s.record(19, text: t.name) }; s.record(t.code, t.operands) }
+        s.endBlock()
+        s.record(2, text: triple); s.record(3, text: AIR.layout)
+        for g in globals {
+            s.record(7, [g.type, g.space.number << 2 | 2 | (g.isConstant ? 1 : 0), g.start.map { number($0, 0, 0) + 1 } ?? 0, 3, log2(g.alignment) + 1, 0])
+        }
+        for f in functions { s.record(8, [f.type, 0, f.isOurs ? 0 : 1, 0, f.effect, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) }
+        s.beginBlock(11)
+        var last = -1
+        for c in constants {
+            if c.type != last { s.record(1, [c.type]); last = c.type }
+            write(Record(code: c.code, operands: c.operands), &s, 0, 0)
+        }
+        s.endBlock()
+        s.beginBlock(15)
+        for m in metadata { if m.code == 1 { s.record(1, text: m.text) } else { write(Record(code: m.code, operands: m.operands), &s, 0, 0) } }
+        for n in named { s.record(4, text: n.name); s.record(10, n.nodes) }
+        s.endBlock()
+        for b in bodies { write(b, &s) }
+        s.beginBlock(14)
+        for (i, g) in globals.enumerated() { s.record(1, number: number(Value(.global, i), 0, 0), text: g.name) }
+        for (i, f) in functions.enumerated() { s.record(1, number: number(Value(.function, i), 0, 0), text: f.name) }
+        s.endBlock()
+        s.endBlock()
+        _ = (void, label, meta)
+        s.align()
+        return s.bytes
+    }
+
+    private func write(_ b: Body, _ s: inout BitStream) {
+        s.beginBlock(12, width: 4)
+        s.record(1, [b.blockCount])
+        // What is behind the constants: the parameters, then whatever makes a value.
+        let first = globals.count + functions.count + constants.count
+        var next = first + b.parameterCount
+        for r in b.records { write(r, &s, next, first + b.parameterCount); if r.makesValue { next += 1 } }
+        s.endBlock()
+    }
+    private func write(_ r: Record, _ s: inout BitStream, _ next: Int, _ results: Int) {
+        s.beginRecord(r.code, count: r.operands.count)
+        for o in r.operands {
+            switch o {
+            case .number(let n): s.putOperand(UInt64(truncatingIfNeeded: n))
+            case .value(let v): s.putOperand(UInt64(number(v, next, results)))
+            case .back(let v): s.putOperand(UInt64(UInt32(truncatingIfNeeded: next - number(v, next, results))))
+            case .away(let v): s.putOperand(UInt64(signed: Int64(next - number(v, next, results))))
+            }
+        }
+    }
+    private func number(_ v: Value, _ next: Int, _ results: Int) -> Int {
+        switch v.kind {
+        case .global: v.index
+        case .function: globals.count + v.index
+        case .constant: globals.count + functions.count + v.index
+        case .parameter: globals.count + functions.count + constants.count + v.index
+        case .result: results + v.index
+        }
+    }
+
+    /// What the functions of the GPU do, one group for each `Effect`, and one for ours.
+    private func writeAttributes(_ s: inout BitStream) {
+        // All are nounwind and willreturn. Besides: readnone; argmemonly readonly; the same and convergent; argmemonly; convergent; nothing.
+        let sets: [[Int]] = [[18, 61, 20], [18, 61, 45, 21], [18, 61, 45, 21, 43], [18, 61, 45], [18, 61, 43], [18, 61]]
+        s.beginBlock(10)
+        for (i, kinds) in sets.enumerated() { s.record(3, [i + 1, 0xFFFF_FFFF] + kinds.flatMap { [0, $0] }) }
+        s.endBlock()
+        s.beginBlock(9)
+        for i in sets.indices { s.record(2, [i + 1]) }
+        s.endBlock()
+    }
+}
+
+/// The instructions of one function.
+struct Body { var records: [Record] = [], parameterCount = 0, blockCount = 0 }
+
+extension Space {
+    var number: Int { switch self { case .thread: 0; case .device: 1; case .constant: 2; case .group: 3 } }
+}
+
+func log2(_ x: Int) -> Int { x.trailingZeroBitCount }
+
+extension Constant {
+    /// A whole number with its sign.
+    var signed: Int64 {
+        switch type.scalar {
+        case .bool: bits.x == 0 ? 0 : -1
+        case .int8, .uint8: Int64(Int8(truncatingIfNeeded: bits.x))
+        case .int16, .uint16: Int64(Int16(truncatingIfNeeded: bits.x))
+        case .int64, .uint64: Int64(bitPattern: wide)
+        default: Int64(Int32(bitPattern: bits.x))
+        }
+    }
+}

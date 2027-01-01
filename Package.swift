@@ -1,0 +1,22 @@
+// swift-tools-version: 6.4
+
+import PackageDescription
+
+let settings: [SwiftSetting] = [.enableExperimentalFeature("Lifetimes"), .swiftLanguageMode(.v6), .strictMemorySafety()]
+
+let package = Package(
+    name: "swift-shaders",
+    platforms: [.macOS("27.0"), .iOS("27.0"), .tvOS("27.0"), .visionOS("27.0")],
+    products: [
+        .library(name: "Shaders", targets: ["Shaders"]),
+        .library(name: "ShaderIR", targets: ["ShaderIR"]),
+        .library(name: "AIR", targets: ["AIR"]),
+    ],
+    dependencies: [.package(url: "https://github.com/414141x0/swift-sync", from: "0.2.1")],
+    targets: [
+        .target(name: "ShaderIR", swiftSettings: settings),
+        .target(name: "AIR", dependencies: ["ShaderIR"], swiftSettings: settings),
+        .target(name: "Shaders", dependencies: ["ShaderIR", .product(name: "Sync", package: "swift-sync")], swiftSettings: settings),
+        .testTarget(name: "ShaderTests", dependencies: ["Shaders", "AIR"], swiftSettings: settings),
+    ]
+)

@@ -1,0 +1,241 @@
+// ShaderIR/Recorder.swift
+// Writes a program down while it is told. Variables become values here: a value that depends on the way there is a `phi`.
+
+public struct Label: Equatable, BitwiseCopyable, Sendable { var number: Int32 }
+
+public struct Recorder: Sendable {
+    public internal(set) var program: Program
+    /// What each variable is now. Those of an inner block are behind those of the outer.
+    var variables: [Ref] = []
+    var current = Label(number: 0), labels: Int32 = 1
+    /// Whether the GPU ever comes to this place. What is behind a `break` isn't written down.
+    public private(set) var isReachable = true
+    /// For a value that turned out to be another one.
+    var same: [Int32: Ref] = [:]
+    var frames: [Frame] = []
+    /// The struct of all arguments, and how many of them are buffers.
+    let arguments = Ref(instruction: 1)
+    var buffers = 0, inputs: [Ref] = []
+
+    /// A way from one block to another, and what the variables were on it.
+    struct Edge: Sendable { var from: Label, variables: [Ref] }
+    /// A piece of program that can be left, or begun again, from inside.
+    struct Frame: Sendable {
+        var end: Label, next: Label?, leaving: [Edge] = [], repeating: [Edge] = []
+        /// How many variables there were before it.
+        var depth: Int
+    }
+
+    public init(name: String, stage: Stage) {
+        program = Program(name: name, stage: stage)
+        program.instructions.reserveCapacity(256)
+        program.instructions = [Instruction(.block, .nothing, x: 0), Instruction(.arguments, .pointer(to: ValueType(.uint8), in: .constant))]
+        program.blockCount = 1
+    }
+
+    // MARK: Values
+
+    public mutating func constant(_ c: Constant) -> Ref {
+        // The last few are often asked for again.
+        var i = program.constants.count
+        let end = max(0, i - 32)
+        while i > end { i -= 1; if program.constants[i] == c { return Ref(constant: i) } }
+        program.constants.append(c)
+        return Ref(constant: program.constants.count - 1)
+    }
+    public mutating func uint(_ x: UInt32) -> Ref { constant(.uint(x)) }
+
+    @discardableResult public mutating func add(_ i: Instruction) -> Ref {
+        guard isReachable else { return constant(Constant(i.type, .zero)) }
+        program.instructions.append(i)
+        return Ref(instruction: program.instructions.count - 1)
+    }
+    @discardableResult public mutating func add(_ op: Op, _ type: ValueType, _ a: Ref = .none, _ b: Ref = .none, many: [Ref], function: Function = .sin) -> Ref {
+        guard isReachable else { return constant(Constant(type, .zero)) }
+        program.operands.append(contentsOf: many)
+        return add(Instruction(op, type, a, b, x: Int32(program.operands.count - many.count), y: Int32(many.count), function: function))
+    }
+    /// The bits of `r`, if they are known.
+    public func type(_ r: Ref) -> ValueType { program.type(of: r) }
+    public func known(_ r: Ref) -> Constant? { r.isConstant ? program.constants[r.index] : nil }
+
+    /// What a value turned out to be.
+    func resolved(_ r: Ref) -> Ref {
+        var r = r
+        while r.isInstruction, let s = same[r.rawValue] { r = s }
+        return r
+    }
+
+    // MARK: Arguments
+
+    /// The next field of the struct of arguments.
+    public mutating func field(_ kind: Field.Kind, _ type: ValueType, count: Int = 1, stride: Int = 0, each: Int = 0) -> Ref {
+        let size = type.byteCount
+        let offset = (program.argumentBytes + size - 1) / size * size
+        program.fields.append(Field(kind: kind, type: type, offset: offset, count: count, stride: stride, each: each))
+        program.argumentBytes = offset + size * count
+        return count == 1 ? argument(type, at: offset) : add(argumentAddress(type, at: offset))
+    }
+    /// Where a field is. That of a handle is a pointer to bytes.
+    func argumentAddress(_ type: ValueType, at offset: Int) -> Instruction { Instruction(.address, .pointer(to: type.form == .number ? type : ValueType(.uint8), in: .constant), arguments, y: Int32(offset)) }
+    mutating func argument(_ type: ValueType, at offset: Int) -> Ref { let p = add(argumentAddress(type, at: offset)); return add(Instruction(.load, type, p)) }
+    /// How much is in the buffer whose field was the last one. The host writes that behind the arguments; where that is isn't known before the end.
+    public mutating func countOfBuffer() -> Ref { buffers += 1; return argument(.uint, at: -buffers) }
+
+    public mutating func input(_ i: Input, _ type: ValueType) -> Ref {
+        if let n = program.inputs.firstIndex(where: { $0.0 == i }) { return inputs[n] }
+        program.inputs.append((i, type))
+        inputs.append(add(Instruction(.input, type, x: Int32(program.inputs.count - 1))))
+        return inputs[inputs.count - 1]
+    }
+
+    // MARK: Variables
+
+    public mutating func variable(_ start: Ref) -> Int { variables.append(start); return variables.count - 1 }
+    public func value(ofVariable v: Int) -> Ref { precondition(v < variables.count, "a variable isn't there outside of the block that it was made in"); return variables[v] }
+    public mutating func assign(_ r: Ref, toVariable v: Int) { precondition(v < variables.count, "a variable isn't there outside of the block that it was made in"); if isReachable { variables[v] = r } }
+
+    // MARK: Blocks
+
+    mutating func label() -> Label { labels += 1; return Label(number: labels - 1) }
+    var edge: Edge { Edge(from: current, variables: variables) }
+
+    /// Begins a block that one comes to on `edges`.
+    mutating func start(_ l: Label, from edges: [Edge], depth: Int) {
+        variables.removeLast(variables.count - depth)
+        isReachable = !edges.isEmpty
+        guard isReachable else { return }
+        current = l
+        program.blockCount += 1
+        add(Instruction(.block, .nothing, x: l.number))
+        for v in 0..<depth {
+            let first = resolved(edges[0].variables[v])
+            if edges.allSatisfy({ resolved($0.variables[v]) == first }) { variables[v] = first } else {
+                let type = program.type(of: first)
+                variables[v] = add(.phi, type, many: edges.flatMap { [$0.variables[v], Ref(rawValue: $0.from.number)] })
+            }
+        }
+    }
+    /// Goes to `l`, and says from where.
+    mutating func jump(to l: Label) -> Edge? {
+        guard isReachable else { return nil }
+        add(Instruction(.jump, .nothing, x: l.number))
+        let e = edge
+        isReachable = false
+        return e
+    }
+
+    /// Does `yes` where the condition is so, else `no`.
+    public struct Choice: Sendable { var end: Label, no: Label, before: Edge?, edges: [Edge] = [], depth: Int }
+    public mutating func beginChoice(_ condition: Ref) -> Choice {
+        let yes = label(), no = label(), end = label()
+        let before = isReachable ? edge : nil
+        add(Instruction(.branch, .nothing, condition, x: yes.number, y: no.number))
+        start(yes, from: before.map { [$0] } ?? [], depth: variables.count)
+        return Choice(end: end, no: no, before: before, depth: variables.count)
+    }
+    public mutating func otherwise(_ c: inout Choice) {
+        if let e = jump(to: c.end) { c.edges.append(e) }
+        if let b = c.before { variables = b.variables }
+        start(c.no, from: c.before.map { [$0] } ?? [], depth: c.depth)
+    }
+    public mutating func endChoice(_ c: Choice) {
+        var edges = c.edges
+        if let e = jump(to: c.end) { edges.append(e) }
+        start(c.end, from: edges, depth: c.depth)
+    }
+
+    /// What is done again and again, until something leaves it.
+    public struct Loop: Sendable { var head: Label, phis: [Ref], before: [Ref] }
+    public mutating func beginLoop() -> Loop {
+        let head = label(), end = label(), next = label()
+        let from = jump(to: head)
+        frames.append(Frame(end: end, next: next, depth: variables.count))
+        isReachable = from != nil
+        guard let from else { return Loop(head: head, phis: [], before: []) }
+        current = head
+        program.blockCount += 1
+        add(Instruction(.block, .nothing, x: head.number))
+        // Nobody knows yet what changes in it, so everything may.
+        for v in variables.indices { variables[v] = add(.phi, program.type(of: resolved(from.variables[v])), many: [from.variables[v], Ref(rawValue: from.from.number), .none, .none]) }
+        return Loop(head: head, phis: variables, before: from.variables)
+    }
+    /// The place that `continue` goes to.
+    public mutating func nextRound() {
+        guard let next = frames.last?.next else { preconditionFailure("there is no loop here") }
+        let last = jump(to: next)
+        start(next, from: frames[frames.count - 1].repeating + (last.map { [$0] } ?? []), depth: frames[frames.count - 1].depth)
+    }
+    public mutating func endLoop(_ l: Loop) {
+        let frame = frames.removeLast()
+        if let back = jump(to: l.head) {
+            for (v, phi) in l.phis.enumerated() {
+                let start = Int(program.instructions[phi.index].x)
+                program.operands[start + 2] = back.variables[v]
+                program.operands[start + 3] = Ref(rawValue: back.from.number)
+                let last = resolved(back.variables[v])
+                if last == phi || last == resolved(l.before[v]) { same[phi.rawValue] = l.before[v] }
+            }
+        } else {
+            // It is never done twice.
+            for (v, phi) in l.phis.enumerated() { same[phi.rawValue] = l.before[v] }
+        }
+        start(frame.end, from: frame.leaving, depth: frame.depth)
+    }
+
+    /// A piece that can be left from inside. Gives its number.
+    public mutating func beginScope() -> Int { frames.append(Frame(end: label(), next: nil, depth: variables.count)); return frames.count - 1 }
+    public mutating func endScope() {
+        let end = frames[frames.count - 1].end
+        let last = jump(to: end)
+        let frame = frames.removeLast()
+        let edges = frame.leaving + (last.map { [$0] } ?? [])
+        start(end, from: edges, depth: frame.depth)
+    }
+    /// Leaves the piece `n`, or the innermost loop.
+    public mutating func leave(_ n: Int? = nil) {
+        guard let i = n ?? frames.lastIndex(where: { $0.next != nil }) else { preconditionFailure("there is no loop here") }
+        if let e = jump(to: frames[i].end) { frames[i].leaving.append(e) }
+    }
+    public mutating func again() {
+        guard let i = frames.lastIndex(where: { $0.next != nil }), let next = frames[i].next else { preconditionFailure("there is no loop here") }
+        if let e = jump(to: next) { frames[i].repeating.append(e) }
+    }
+    /// Ends the program, with its outputs.
+    public mutating func finish(with outputs: [(Output, Ref)]) {
+        guard isReachable else { return }
+        program.outputs = outputs.map { ($0.0, program.type(of: $0.1)) }
+        add(.leave, .nothing, many: outputs.map(\.1))
+        isReachable = false
+    }
+
+    // MARK: The end
+
+    /// The program with everything in its place, and without what nobody needs.
+    public consuming func finished() -> Program {
+        finish(with: [])
+        // How much is in the buffers comes after the arguments.
+        let counts = program.countsOffset
+        for i in program.instructions.indices {
+            if program.instructions[i].op == .address, program.instructions[i].y < 0 { program.instructions[i].y = Int32(counts) - 4 * (program.instructions[i].y + 1) }
+            program.instructions[i].a = resolved(program.instructions[i].a)
+            program.instructions[i].b = resolved(program.instructions[i].b)
+            program.instructions[i].c = resolved(program.instructions[i].c)
+        }
+        var needed = [Bool](repeating: false, count: program.instructions.count), open: [Int] = []
+        for i in program.instructions.indices where program.instructions[i].hasEffect { needed[i] = true; open.append(i) }
+        while let i = open.popLast() {
+            let n = program.instructions[i]
+            func need(_ r: Ref) { if r.isInstruction, !needed[r.index] { needed[r.index] = true; open.append(r.index) } }
+            need(n.a); need(n.b); need(n.c)
+            guard n.op.takesMany else { continue }
+            for k in Int(n.x)..<Int(n.x + n.y) where n.op != .phi || (k - Int(n.x)) & 1 == 0 {
+                program.operands[k] = resolved(program.operands[k])
+                need(program.operands[k])
+            }
+        }
+        // What isn't needed becomes nothing.
+        for i in program.instructions.indices where !needed[i] { program.instructions[i] = Instruction(.add, .nothing) }
+        return program
+    }
+}

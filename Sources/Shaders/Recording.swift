@@ -1,0 +1,76 @@
+// Shaders/Recording.swift
+// The program that is being written down. One after the other: while one is, no other can be.
+
+public import ShaderIR
+import Sync
+
+/// Where a value comes from: a place in the program that is being written down, or bits that are known already.
+public struct Node: Sendable {
+    var ref = Ref.none, recording: UInt32 = 0
+    let type: ValueType
+    var bits = SIMD4<UInt32>.zero
+    @usableFromInline init(known type: ValueType, _ bits: SIMD4<UInt32>) { self.type = type; self.bits = bits }
+    fileprivate init(_ r: Ref, _ type: ValueType, _ recording: UInt32) { ref = r; self.type = type; self.recording = recording }
+    @usableFromInline static var none: Node { Node(known: .nothing, .zero) }
+    var isKnown: Bool { ref == Ref.none }
+}
+
+enum Recording {
+    private struct State { var recorder: Recorder?, serial: UInt32 = 0 }
+    private static let turn = Mutex<Void>(()), state = Mutex(State())
+
+    /// Writes down what `body` does.
+    static func record(_ name: String, _ stage: Stage, _ body: () -> [(Output, Node)]) -> Program {
+        turn.withLock { _ in
+            state.withLock { $0.serial &+= 1; $0.recorder = Recorder(name: name, stage: stage) }
+            let outputs = body()
+            return state.withLock { s in
+                let out = outputs.map { ($0.0, ref($0.1, &s)) }
+                guard var r = s.recorder.take() else { preconditionFailure("nothing is being written down") }
+                r.finish(with: out)
+                return r.finished()
+            }
+        }
+    }
+    /// Does something with the recorder.
+    static func with<R>(_ body: (inout Recorder) -> R) -> R {
+        state.withLock { s in
+            guard s.recorder != nil else { preconditionFailure("values of a shader can only be used while the shader is written down") }
+            return body(&s.recorder!)
+        }
+    }
+    /// The same for something that gives a value.
+    static func node(_ type: ValueType, _ body: (inout Recorder) -> Ref) -> Node {
+        state.withLock { s in
+            guard s.recorder != nil else { preconditionFailure("values of a shader can only be used while the shader is written down") }
+            return Node(body(&s.recorder!), type, s.serial)
+        }
+    }
+    private static func ref(_ n: Node, _ s: inout State) -> Ref {
+        if !n.isKnown {
+            precondition(n.recording == s.serial, "a value of one shader was used in another")
+            return n.ref
+        }
+        return n.type == .nothing ? .none : s.recorder!.constant(Constant(n.type, n.bits))
+    }
+    static func ref(_ n: Node) -> Ref {
+        state.withLock { s in
+            guard s.recorder != nil else { preconditionFailure("values of a shader can only be used while the shader is written down") }
+            return ref(n, &s)
+        }
+    }
+    @discardableResult static func add(_ op: Op, _ type: ValueType, _ a: Node = .none, _ b: Node = .none, _ c: Node = .none, x: Int = 0, y: Int = 0, function: Function = .sin) -> Node {
+        state.withLock { s in
+            guard s.recorder != nil else { preconditionFailure("values of a shader can only be used while the shader is written down") }
+            let (i, j, k) = (ref(a, &s), ref(b, &s), ref(c, &s))
+            return Node(s.recorder!.add(Instruction(op, type, i, j, k, x: Int32(truncatingIfNeeded: x), y: Int32(truncatingIfNeeded: y), function: function)), type, s.serial)
+        }
+    }
+    @discardableResult static func add(_ op: Op, _ type: ValueType, _ a: Node, _ b: Node = .none, many: [Node]) -> Node {
+        state.withLock { s in
+            guard s.recorder != nil else { preconditionFailure("values of a shader can only be used while the shader is written down") }
+            let (i, j) = (ref(a, &s), ref(b, &s)), rest = many.map { ref($0, &s) }
+            return Node(s.recorder!.add(op, type, i, j, many: rest), type, s.serial)
+        }
+    }
+}

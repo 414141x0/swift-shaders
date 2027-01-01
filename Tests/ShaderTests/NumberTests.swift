@@ -1,0 +1,98 @@
+import Foundation
+import Shaders
+import Testing
+
+private func reversed(_ x: UInt32) -> UInt32 { (0..<32).reduce(0) { $0 | (x >> UInt32($1) & 1) << UInt32(31 - $1) } }
+private let samples: [Float] = (0..<64).map { Float($0) * 0.37 - 9.3 } + [0, 1, -1, 0.5, 2, 1e-3, 100, -100]
+
+@Suite struct NumberTests {
+    /// One kernel for all functions of one number, and one for those of two: compared with what the CPU says.
+    @Test func functionsOfOne() throws {
+        let all: [(String, (float) -> float, (Float) -> Float)] = [
+            ("sin", { Shaders.sin($0) }, { Foundation.sin($0) }), ("cos", { Shaders.cos($0) }, { Foundation.cos($0) }), ("tan", { Shaders.tan($0) }, { Foundation.tan($0) }),
+            ("asin", { Shaders.asin(fract($0)) }, { Foundation.asin($0 - $0.rounded(.down)) }), ("acos", { Shaders.acos(fract($0)) }, { Foundation.acos($0 - $0.rounded(.down)) }), ("atan", { Shaders.atan($0) }, { Foundation.atan($0) }),
+            ("sinh", { Shaders.sinh(clamp($0, -3, 3)) }, { Foundation.sinh(Swift.min(Swift.max($0, -3), 3)) }), ("cosh", { Shaders.cosh(clamp($0, -3, 3)) }, { Foundation.cosh(Swift.min(Swift.max($0, -3), 3)) }), ("tanh", { Shaders.tanh($0) }, { Foundation.tanh($0) }),
+            ("exp", { Shaders.exp(min($0, 9)) }, { Foundation.exp(Swift.min($0, 9)) }), ("exp2", { Shaders.exp2(min($0, 9)) }, { Foundation.exp2(Swift.min($0, 9)) }), ("exp10", { exp10(min($0, 4)) }, { Foundation.pow(10, Swift.min($0, 4)) }),
+            ("log", { Shaders.log(abs($0) + 0.1) }, { Foundation.log(Swift.abs($0) + 0.1) }), ("log2", { Shaders.log2(abs($0) + 0.1) }, { Foundation.log2(Swift.abs($0) + 0.1) }), ("log10", { Shaders.log10(abs($0) + 0.1) }, { Foundation.log10(Swift.abs($0) + 0.1) }),
+            ("sqrt", { Shaders.sqrt(abs($0)) }, { Swift.abs($0).squareRoot() }), ("rsqrt", { rsqrt(abs($0) + 1) }, { 1 / (Swift.abs($0) + 1).squareRoot() }),
+            ("floor", { Shaders.floor($0) }, { $0.rounded(.down) }), ("ceil", { Shaders.ceil($0) }, { $0.rounded(.up) }), ("round", { Shaders.round($0) }, { $0.rounded() }), ("rint", { Shaders.rint($0) }, { $0.rounded(.toNearestOrEven) }), ("trunc", { Shaders.trunc($0) }, { $0.rounded(.towardZero) }),
+            ("fract", { fract($0) }, { $0 - $0.rounded(.down) }), ("abs", { Shaders.abs($0) }, { Swift.abs($0) }), ("saturate", { saturate($0) }, { Swift.min(Swift.max($0, 0), 1) }), ("sign", { Shaders.sign($0) }, { $0 > 0 ? 1 : $0 < 0 ? -1 : 0 }),
+            ("step", { step(0.5, $0) }, { $0 < 0.5 ? 0 : 1 }), ("smoothstep", { smoothstep(-2, 3, $0) }, { let t = Swift.min(Swift.max(($0 + 2) / 5, 0), 1); return t * t * (3 - 2 * t) }),
+            ("minus", { -$0 }, { -$0 }), ("half", { float(half($0)) }, { Float(Float16($0)) }), ("int", { float(int($0)) }, { Float(Int32($0)) }), ("uint", { float(uint(abs($0))) }, { Float(UInt32(Swift.abs($0))) }),
+            ("bits", { float(bitsOf: uint(bitsOf: $0) ^ 0x8000_0000) }, { -$0 }), ("select", { select($0 > 0, $0, 7) }, { $0 > 0 ? $0 : 7 }), ("bool", { float($0 > 1 && !($0 > 5) || $0 < -6) }, { $0 > 1 && !($0 > 5) || $0 < -6 ? 1 : 0 }),
+            ("halfsin", { float(Shaders.sin(half($0))) }, { Foundation.sin(Float(Float16($0))) }), ("halfpow", { float(pow(abs(half($0)) + 1, 1.5)) }, { Foundation.pow(Swift.abs($0) + 1, 1.5) }),
+        ]
+        let s = Shader.kernel("one") { p in
+            let x = p.reads(float.self), y = p.writes(float.self, each: all.count)
+            for (i, f) in all.enumerated() { y[p.own, uint(i)] = f.1(x[p.index]) }
+        }
+        let out = try Machine.shared.run(s, threads: samples.count, [floats(samples), floats([Float](repeating: 0, count: samples.count * all.count))])[1].floats
+        for (j, x) in samples.enumerated() { for (i, f) in all.enumerated() {
+            let want = f.2(x), got = out[j * all.count + i]
+            #expect(abs(got - want) <= max(2e-3, abs(want) * (f.0.hasPrefix("half") || f.0 == "tan" ? 3e-3 : 2e-4)), "\(f.0)(\(x)) = \(got), not \(want)")
+        } }
+    }
+    @Test func functionsOfTwo() throws {
+        let all: [(String, (float, float) -> float, (Float, Float) -> Float)] = [
+            ("+", { $0 + $1 }, { $0 + $1 }), ("-", { $0 - $1 }, { $0 - $1 }), ("*", { $0 * $1 }, { $0 * $1 }), ("/", { $0 / ($1 + 20) }, { $0 / ($1 + 20) }), ("min", { min($0, $1) }, { Swift.min($0, $1) }), ("max", { max($0, $1) }, { Swift.max($0, $1) }),
+            ("pow", { Shaders.pow(abs($0) + 0.1, clamp($1, -3, 3)) }, { Foundation.pow(Swift.abs($0) + 0.1, Swift.min(Swift.max($1, -3), 3)) }), ("atan2", { Shaders.atan2($0, $1) }, { Foundation.atan2($0, $1) }), ("fmod", { Shaders.fmod($0, $1 + 20) }, { Foundation.fmod($0, $1 + 20) }),
+            ("fma", { Shaders.fma($0, $1, 3) }, { $0 * $1 + 3 }), ("mix", { mix($0, $1, 0.3) }, { $0 + ($1 - $0) * 0.3 }), ("==", { float($0 == $1) }, { $0 == $1 ? 1 : 0 }), ("!=", { float($0 != $1) }, { $0 != $1 ? 1 : 0 }), ("<=", { float($0 <= $1) }, { $0 <= $1 ? 1 : 0 }), (">=", { float($0 >= $1) }, { $0 >= $1 ? 1 : 0 }),
+        ]
+        let s = Shader.kernel("two") { p in
+            let x = p.reads(float.self), y = p.writes(float.self, each: all.count), other = x[x.count - 1 - p.index]
+            for (i, f) in all.enumerated() { y[p.own, uint(i)] = f.1(x[p.index], other) }
+        }
+        let out = try Machine.shared.run(s, threads: samples.count, [floats(samples), floats([Float](repeating: 0, count: samples.count * all.count))])[1].floats
+        for (j, x) in samples.enumerated() { for (i, f) in all.enumerated() {
+            let y = samples[samples.count - 1 - j], want = f.2(x, y), got = out[j * all.count + i]
+            #expect(abs(got - want) <= max(1e-3, abs(want) * 3e-4), "\(x) \(f.0) \(y) = \(got), not \(want)")
+        } }
+    }
+    @Test func wholeNumbers() throws {
+        let all: [(String, (int, int) -> int, (Int32, Int32) -> Int32)] = [
+            ("+", { $0 + $1 }, { $0 &+ $1 }), ("-", { $0 - $1 }, { $0 &- $1 }), ("*", { $0 * $1 }, { $0 &* $1 }), ("/", { $0 / $1 }, { $0 / ($1 == 0 ? 1 : $1) }), ("%", { $0 % $1 }, { $0 % ($1 == 0 ? 1 : $1) }),
+            ("&", { $0 & $1 }, { $0 & $1 }), ("|", { $0 | $1 }, { $0 | $1 }), ("^", { $0 ^ $1 }, { $0 ^ $1 }), ("~", { ~$0 + $1 }, { ~$0 &+ $1 }), ("<<", { $0 << $1 }, { $0 &<< $1 }), (">>", { $0 >> $1 }, { $0 &>> $1 }), (">>>", { int(bitsOf: uint(bitsOf: $0) >> 3) + $1 }, { Int32(bitPattern: UInt32(bitPattern: $0) >> 3) &+ $1 }),
+            ("abs", { abs($0) + $1 }, { Swift.abs($0) &+ $1 }), ("min", { min($0, $1) }, { Swift.min($0, $1) }), ("max", { max($0, $1) }, { Swift.max($0, $1) }), ("clamp", { clamp($0, -5, 5) + $1 }, { Swift.min(Swift.max($0, -5), 5) &+ $1 }),
+            ("popcount", { popcount($0) + $1 }, { Int32($0.nonzeroBitCount) &+ $1 }), ("clz", { leadingZeros($0) + $1 }, { Int32($0.leadingZeroBitCount) &+ $1 }), ("ctz", { trailingZeros($0) + $1 }, { Int32($0.trailingZeroBitCount) &+ $1 }),
+            ("high", { multiplyHigh($0 * 100_000, $1 * 100_000) }, { ($0 &* 100_000).multipliedFullWidth(by: $1 &* 100_000).high }), ("short", { int(short($0)) + $1 }, { Int32(Int16(truncatingIfNeeded: $0)) &+ $1 }), ("uchar", { int(uchar($0)) + $1 }, { Int32(UInt8(truncatingIfNeeded: $0)) &+ $1 }),
+            ("rotate", { int(bitsOf: rotate(uint(bitsOf: $0), 5)) + $1 }, { Int32(bitPattern: UInt32(bitPattern: $0) << 5 | UInt32(bitPattern: $0) >> 27) &+ $1 }), ("reverse", { reverseBits($0) + $1 }, { Int32(bitPattern: reversed(UInt32(bitPattern: $0))) &+ $1 }), ("<", { int($0 < $1) }, { $0 < $1 ? 1 : 0 }), ("==", { int($0 == $1) }, { $0 == $1 ? 1 : 0 }),
+        ]
+        let numbers: [Int32] = [0, 1, -1, 2, 3, 7, -8, 31, 100, -100, 65535, -65536, 1 << 30, 12345, -54321, 32]
+        let s = Shader.kernel("whole") { p in
+            let x = p.reads(int.self), y = p.writes(int.self, each: all.count), a = x[p.index / 16], b = x[p.index % 16]
+            for (i, f) in all.enumerated() { y[p.own, uint(i)] = f.1(a, b) }
+        }
+        let out = try Machine.shared.run(s, threads: 256, [.buffer(numbers.map { UInt32(bitPattern: $0) }), .buffer([UInt32](repeating: 0, count: 256 * all.count))])[1]
+        for (i, a) in numbers.enumerated() { for (j, b) in numbers.enumerated() { for (k, f) in all.enumerated() {
+            let got = Int32(bitPattern: out[(i * 16 + j) * all.count + k])
+            #expect(got == f.2(a, b), "\(a) \(f.0) \(b)")
+        } } }
+    }
+    @Test func vectors() throws {
+        let s = Shader.kernel("vectors") { p in
+            let v = p.value(float4.self), u = p.value(float3.self), out = p.writes(float4.self, each: 16)
+            var a = v
+            a.xyz = v.yz.y * u
+            a.w = 9
+            var c = v
+            c[uint(2)] = 50
+            c.xy = c.yx
+            var all: [float4] = []
+            all.append(v.xyz.b * v); all.append(float4(v.zw, v.xy)); all.append(float4(u, v.x)); all.append(a); all.append(c)
+            all.append(float4(dot(v, v), length(u), distance(u, v.xyz), v[uint(3)])); all.append(float4(cross(u, v.xyz), least(v))); all.append(float4(normalize(u), most(v)))
+            all.append(select(v > 2.5, v, float4(-1))); all.append(float4(float(any(v > 3.5)), float(Shaders.all(v > 0)), float(Shaders.all(v > 1)), float(any(v > 4))))
+            all.append(float4(uint4(v) << uint4(2))); all.append(float4(half4(v) * 0.5)); all.append(float4(reflect(u, [0, 1, 0]), 1)); all.append([1, v.y, 3, v.x])
+            all.append(unpackUnorm(packUnorm(v / 4))); all.append(mix(v, float4(1), 0.5) + clamp(v, 2, 3) + max(v, 2) + pow(v, 2) + 2 * v - v / 2)
+            for (i, x) in all.enumerated() { out[p.own, uint(i)] = x }
+        }
+        let v: [Float] = [1, 2, 3, 4], u: [Float] = [3, 4, 12]
+        let given: [Argument] = [.value(v.map(\.bitPattern)), .value(u.map(\.bitPattern)), .buffer([UInt32](repeating: 0, count: 64))]
+        let out = try Machine.shared.run(s, threads: 1, given)[0].floats
+        let third: [Float] = [Float(4 * 3 - 12 * 2), Float(12 * 1 - 3 * 3), Float(3 * 2 - 4 * 1), 1], far = Float(89).squareRoot()
+        let want: [[Float]] = [
+            [3, 6, 9, 12], [3, 4, 1, 2], [3, 4, 12, 1], [9, 12, 36, 9], [2, 1, 50, 4], [30, 13, far, 4], third, [3.0 / 13, 4.0 / 13, 12.0 / 13, 4],
+            [-1, -1, 3, 4], [1, 1, 0, 0], [4, 8, 12, 16], [0.5, 1, 1.5, 2], [3, -4, 12, 1], [1, 2, 3, 1], [0.25098, 0.50196, 0.74902, 1], [7.5, 12.5, 21.5, 31.5],
+        ]
+        for i in 0..<16 { for k in 0..<4 { #expect(abs(out[i * 4 + k] - want[i][k]) < 1e-3, "\(i), \(k): \(out[i * 4 + k]), not \(want[i][k])") } }
+    }
+}

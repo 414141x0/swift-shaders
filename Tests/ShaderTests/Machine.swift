@@ -1,0 +1,83 @@
+// A small host: gives a shader its arguments and brings back what it wrote.
+import AIR
+import Metal
+import ShaderIR
+import Shaders
+import Testing
+
+// C has a type of this name too.
+typealias uint = Shaders.uint
+
+enum Argument { case buffer([UInt32]), value([UInt32]), texture(any MTLTexture) }
+func floats(_ x: [Float]) -> Argument { .buffer(x.map(\.bitPattern)) }
+func value(_ x: Float) -> Argument { .value([x.bitPattern]) }
+func number(_ x: UInt32) -> Argument { .value([x]) }
+
+struct Machine {
+    let device: any MTLDevice, queue: any MTLCommandQueue
+    static let shared = Machine()
+    init() { device = MTLCreateSystemDefaultDevice()!; queue = device.makeCommandQueue()! }
+
+    func function(_ s: Shader) throws -> any MTLFunction {
+        let bytes = AIR.library([s.program])
+        let library = try device.makeLibrary(data: bytes.withUnsafeBytes { unsafe DispatchData(bytes: $0) })
+        return try #require(library.makeFunction(name: s.program.name))
+    }
+
+    /// The struct of arguments, and the buffers in it.
+    func arguments(_ p: Program, _ given: [Argument]) -> (bytes: [UInt8], buffers: [any MTLBuffer], textures: [any MTLTexture]) {
+        var bytes = [UInt8](repeating: 0, count: (p.countsOffset + 4 * p.bufferCount + 15) & ~15), buffers: [any MTLBuffer] = [], textures: [any MTLTexture] = []
+        func put(_ x: UInt64, _ n: Int, at i: Int) { for k in 0..<n { bytes[i + k] = UInt8(truncatingIfNeeded: x >> (8 * UInt64(k))) } }
+        precondition(given.count == p.fields.reduce(0) { $0 + ($1.kind == .texture ? $1.count : 1) })
+        var i = 0
+        for f in p.fields {
+            for k in 0..<f.count {
+                switch given[i] {
+                case .buffer(let words):
+                    let b = device.makeBuffer(length: max(16, words.count * 4))!
+                    words.withUnsafeBytes { if $0.count > 0 { unsafe b.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) } }
+                    put(UInt64(words.count * 4 / f.stride), 4, at: p.countsOffset + 4 * buffers.count)
+                    buffers.append(b)
+                    put(b.gpuAddress, 8, at: f.offset)
+                case .value(let words): for (j, w) in words.enumerated() { put(UInt64(w), 4, at: f.offset + 4 * j) }
+                case .texture(let t): textures.append(t); put(t.gpuResourceID._impl, 8, at: f.offset + 8 * k)
+                }
+                i += 1
+            }
+        }
+        return (bytes, buffers, textures)
+    }
+
+    /// What is in each buffer afterwards.
+    @discardableResult func run(_ s: Shader, threads: MTLSize, group: MTLSize? = nil, _ given: [Argument]) throws -> [[UInt32]] {
+        let pipeline = try device.makeComputePipelineState(function: function(s))
+        let (bytes, buffers, textures) = arguments(s.program, given)
+        let commands = queue.makeCommandBuffer()!, encoder = commands.makeComputeCommandEncoder()!
+        encoder.setComputePipelineState(pipeline)
+        if !bytes.isEmpty { unsafe encoder.setBytes(bytes, length: bytes.count, index: 0) }
+        for b in buffers { encoder.useResource(b, usage: [.read, .write]) }
+        for t in textures { encoder.useResource(t, usage: t.usage.contains(.shaderWrite) ? [.read, .write] : .read) }
+        encoder.dispatchThreads(threads, threadsPerThreadgroup: group ?? MTLSize(width: min(threads.width, 64), height: 1, depth: 1))
+        encoder.endEncoding()
+        commands.commit()
+        commands.waitUntilCompleted()
+        try #require(commands.error == nil)
+        return buffers.enumerated().map { i, b in unsafe Array(UnsafeRawBufferPointer(start: b.contents(), count: b.length).bindMemory(to: UInt32.self)) }
+    }
+    func run(_ s: Shader, threads: Int, group: Int? = nil, _ given: [Argument]) throws -> [[UInt32]] {
+        try run(s, threads: MTLSize(width: threads, height: 1, depth: 1), group: group.map { MTLSize(width: $0, height: 1, depth: 1) }, given)
+    }
+    func texture(_ format: MTLPixelFormat, _ width: Int, _ height: Int, _ usage: MTLTextureUsage, _ pixels: [UInt8]? = nil) -> any MTLTexture {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
+        d.usage = usage; d.storageMode = .shared
+        let t = device.makeTexture(descriptor: d)!
+        if let pixels { unsafe t.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: pixels, bytesPerRow: pixels.count / height) }
+        return t
+    }
+    func pixels(_ t: any MTLTexture, size: Int) -> [UInt8] {
+        var out = [UInt8](repeating: 0, count: t.width * t.height * size)
+        unsafe t.getBytes(&out, bytesPerRow: t.width * size, from: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0)
+        return out
+    }
+}
+extension [UInt32] { var floats: [Float] { map { Float(bitPattern: $0) } } }
