@@ -36,8 +36,8 @@ public func setBits<V: IntegerValue>(_ x: V, to y: V, from first: uint, count: u
 extension NumberValue {
     init(every bits: UInt64) { self.init(node: Node(every: Self.shaderType, bits & Self.shaderType.scalar.mask)) }
     /// The same number in each lane, if there is more than one.
-    init(inEach x: uint) {
-        let one = Recording.add(.convert, Self.shaderType.lane, x.node)
+    package init<N: NumberValue>(inEach x: N) {
+        let one = x.node.type == Self.shaderType.lane ? x.node : Recording.add(.convert, Self.shaderType.lane, x.node)
         self.init(node: one.isKnown ? Node(every: Self.shaderType, one.bits.x) : Self.shaderType.lanes == 1 ? one : Recording.add(.splat, Self.shaderType, one))
     }
 }

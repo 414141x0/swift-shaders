@@ -1,5 +1,6 @@
 import AIR
 import Metal
+import ShaderShapes
 import Shaders
 import Testing
 
@@ -231,6 +232,58 @@ import Testing
             """
         let (ours, theirs) = try Self.compare("together", s, source, threads: 128, group: 64, [.buffer(numbers), floats(fractions), .buffer([UInt32](repeating: 7, count: 128 * 48))])
         for k in 0..<48 { #expect((0..<128).allSatisfy { ours[2][$0 * 48 + k] == theirs[2][$0 * 48 + k] }, "\(k): \(ours[2][k]), not \(theirs[2][k])") }
+    }
+    @Test func curves() throws {
+        try rows("curves", float4.self, "float4", Self.numbers(600) { (Float($0 % 20001) / 20000).bitPattern }, words: 4, isSame: { a, b in let x = Float(bitPattern: a), y = Float(bitPattern: b); return Swift.abs(x - y) < 3e-5 }) { t in
+            t("bezier(x.x, x, y, z)") { x, y, z in Curve.bezier(x, y, z).at(x.x) }
+            t("bezier(x.x, x, y, z, x.wzyx)") { x, y, z in Curve.bezier(x, y, z, x[3, 2, 1, 0]).at(x.x) }
+            t("bezier_derivative(x.x, x, y, z, x.wzyx)") { x, y, z in Curve.bezier(x, y, z, x[3, 2, 1, 0]).slope.at(x.x) }
+            t("bezier_second_derivative(x.x, x, y, z, x.wzyx)") { x, y, z in Curve.bezier(x, y, z, x[3, 2, 1, 0]).slope.slope.at(x.x) }
+            t("bspline(x.x, x, y, z)") { x, y, z in Curve.spline(x, y, z).at(x.x) }
+            t("bspline(x.x, x, y, z, x.wzyx)") { x, y, z in Curve.spline(x, y, z, x[3, 2, 1, 0]).at(x.x) }
+            t("bspline_derivative(x.x, x, y, z, x.wzyx)") { x, y, z in Curve.spline(x, y, z, x[3, 2, 1, 0]).slope.at(x.x) }
+            t("catmull_rom(x.x, x, y, z, x.wzyx)") { x, y, z in Curve.through(x, y, z, x[3, 2, 1, 0]).at(x.x) }
+            t("hermite(x.x, x, y, z, x.wzyx)") { x, y, z in Curve.going(from: x, at: z, to: y, at: x[3, 2, 1, 0]).at(x.x) }
+            t("hermite_derivative(x.x, x, y, z, x.wzyx)") { x, y, z in Curve.going(from: x, at: z, to: y, at: x[3, 2, 1, 0]).slope.at(x.x) }
+        }
+    }
+    /// Small matrices of every size, and those that the host has in its structs.
+    @Test func matrices() throws {
+        try rows("matrices", float4.self, "float4", Self.numbers(600) { (Float($0 % 20001) / 2500 - 4).bitPattern }, words: 4, isSame: { a, b in let x = Float(bitPattern: a), y = Float(bitPattern: b); return Swift.abs(x - y) <= Swift.max(Swift.abs(y), 1) * 2e-4 }) { t in
+            t("float4x4(x, y, z, x + y) * z") { x, y, z in float4x4(x, y, z, x + y) * z }
+            t("z * float4x4(x, y, z, x + y)") { x, y, z in z * float4x4(x, y, z, x + y) }
+            t("float4(float4x3(x.xyz, y.xyz, z.xyz, x.yzw) * y, 1)") { x, y, z in float4(float4x3(x.xyz, y.xyz, z.xyz, x[1, 2, 3]) * y, 1) }
+            t("x.xyz * float4x3(x.xyz, y.xyz, z.xyz, x.yzw)") { x, y, z in x.xyz * float4x3(x.xyz, y.xyz, z.xyz, x[1, 2, 3]) }
+            t("(float2x4(x, y) * float3x2(x.xy, y.xy, z.xy))[2]") { x, y, z in (float2x4(x, y) * float3x2(x.xy, y.xy, z.xy))[2] }
+            t("(transpose(float3x4(x, y, z)) * float2x4(y, x))[1].xyzz") { x, y, z in let v = (float3x4(x, y, z).transposed * float2x4(y, x))[1]; return float4(v, v.z) }
+            t("float4(determinant(float2x2(x.xy, y.xy)), determinant(float3x3(x.xyz, y.xyz, z.xyz)), determinant(float4x4(x, y, z, x.wzyx)), 0)") { x, y, z in
+                float4(determinant(float2x2(x.xy, y.xy)), determinant(float3x3(x.xyz, y.xyz, z.xyz)), determinant(float4x4(x, y, z, x[3, 2, 1, 0])), 0)
+            }
+            t("(2.0f * float4x4(x, y, z, x) - float4x4(3) + -1.0f * float4x4(y, y, y, z))[3]") { x, y, z in let a = 2 * float4x4(x, y, z, x), b = a - float4x4(diagonal: 3); return (b + -float4x4(y, y, y, z))[3] }
+        }
+        struct Thing: BitwiseCopyable { var name: UInt32, turn: InlineArray<4, SIMD4<Float>>, weights: InlineArray<3, Float>, parts: InlineArray<2, Part> }
+        struct Part: BitwiseCopyable { var a: UInt16, b: Float }
+        let s = Shader.kernel("stored") { p in
+            let all = p.reads(of: Thing.self), out = p.writes(float4.self), one = all[1 as uint], m = float4x4(one.turn)
+            out[p.own] = m * [1, 10, 100, 1000] + float4(one.weights[p.index + 1], float(one.weights.count), one.parts[uint(1)].b, one.weights[9])
+        }
+        var words = [Float](repeating: 0, count: 2 * 112 / 4)
+        for i in 0..<16 { words[28 + 4 + i] = Float(i) }
+        words[28 + 20] = 0.25; words[28 + 21] = 0.5; words[28 + 22] = 0.75; words[28 + 26] = 0.125
+        #expect(MemoryLayout<Thing>.stride == 112)
+        let out = try Machine.shared.run(s, threads: 1, [floats(words), floats([0, 0, 0, 0])])[1].floats
+        let want: [Float] = [12840.5, 13954, 15062.125, 16173.75]
+        #expect(out == want)
+    }
+    /// Matrices of a SIMD group whose rows are as far apart as the host says, and with rows and columns exchanged.
+    @Test func turnedMatrices() throws {
+        let s = Shader.kernel("turned", group: 64) { p in
+            let a = p.reads(float.self), row = p.value(uint.self), out = p.shares(float.self)
+            out.setMatrix(a.matrix(at: 3, row: row), at: 0, row: 8); out.setMatrix(a.matrix(at: 3, row: row, transposed: true), at: 64, row: 8)
+            out.setMatrix(a.matrix(at: 3, row: 11), at: 128, row: row, transposed: true)
+        }
+        let a = (0..<200).map(Float.init), out = try Machine.shared.run(s, threads: 64, [floats(a), number(11), floats([Float](repeating: -1, count: 256))])[1].floats
+        for r in 0..<8 { for c in 0..<8 { let x = a[3 + r * 11 + c]; #expect([out[r * 8 + c], out[64 + c * 8 + r], out[128 + c * 11 + r]] == [x, x, x]) } }
     }
     /// Places that are near each other get numbers that are, and come back from there.
     @Test func interleaved() throws {
