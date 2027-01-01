@@ -75,18 +75,12 @@ public typealias half8x8 = SIMDGroupMatrix<Float16>
 public typealias bfloat8x8 = SIMDGroupMatrix<BFloat16>
 
 extension Memory {
-    /// Does something with the place of a matrix whose rows are `row` numbers apart, if there is room for one. It is moved back if it would lead beyond the end.
-    fileprivate func atMatrix(_ i: uint, _ type: ValueType, row: uint, _ body: (Node) -> Void) {
-        let size = row * 7 + 8
-        if count.node.isKnown, size.node.isKnown, UInt64(i.largest) + size.node.bits.x <= count.node.bits.x { return body(address(i, type)) }
-        If(count >= size) { body(address(min(i, count - size), type)) }
-    }
     /// Rows of fewer than eight numbers would overlap.
     fileprivate static func row(_ n: uint) -> uint { precondition(!n.node.isKnown || n.node.bits.x >= 8, "rows of eight numbers would overlap"); return max(n, 8) }
     fileprivate func matrix<T: HostFraction>(_ i: uint, _ row: uint, _ isTransposed: Bool) -> SIMDGroupMatrix<T> {
         @Local var m = SIMDGroupMatrix<T>()
         let row = Memory.row(row)
-        atMatrix(i, T.shaderType, row: row) { m = SIMDGroupMatrix(.call, $0, .none, row.node.isKnown ? .none : row.node, x: Int(row.node.bits.x), y: isTransposed ? 1 : 0, function: .matrixLoad) }
+        within(i, row * 7 + 8, T.shaderType) { m = SIMDGroupMatrix(.call, $0, .none, row.node.isKnown ? .none : row.node, x: Int(row.node.bits.x), y: isTransposed ? 1 : 0, function: .matrixLoad) }
         return m
     }
 }
@@ -98,6 +92,6 @@ extension Shares where T: HostFraction {
     public func matrix(at i: uint, row: uint, transposed: Bool = false) -> SIMDGroupMatrix<T> { memory.matrix(i, row, transposed) }
     public func setMatrix(_ m: SIMDGroupMatrix<T>, at i: uint, row: uint, transposed: Bool = false) {
         let row = Memory.row(row)
-        memory.atMatrix(i, T.shaderType, row: row) { Recording.add(.call, .nothing, m.node, $0, row.node.isKnown ? .none : row.node, x: Int(row.node.bits.x), y: transposed ? 1 : 0, function: .matrixStore) }
+        memory.within(i, row * 7 + 8, T.shaderType) { Recording.add(.call, .nothing, m.node, $0, row.node.isKnown ? .none : row.node, x: Int(row.node.bits.x), y: transposed ? 1 : 0, function: .matrixStore) }
     }
 }

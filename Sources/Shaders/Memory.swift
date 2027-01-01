@@ -48,6 +48,22 @@ extension Value where T == UInt32 {
     func row(_ i: uint, _ offset: Int, _ count: Int, _ stride: Int) -> Memory { Memory(pointer: address(i, ValueType(.uint8), offset: offset), count: uint(count), stride: stride) }
     /// The same with nothing left out in front.
     package var whole: Memory { start == nil ? self : Memory(pointer: address(0, pointer.type.pointee), count: count, stride: stride) }
+    /// Only so many of them.
+    package func upTo(count n: uint) -> Memory { var m = self; m.count = count.node.isKnown && n.node.isKnown && n.node.bits.x <= count.node.bits.x ? n : min(n, count); return m }
+    /// Does something with the place of `size` numbers in a row, if there are so many. It is moved back if it would lead beyond the end.
+    func within(_ i: uint, _ size: uint, _ type: ValueType, _ body: (Node) -> Void) {
+        let i = start.map { $0 + i } ?? i
+        func address(_ i: uint) -> Node { Recording.add(.address, .pointer(to: type, in: pointer.type.space), pointer, i.node, x: stride) }
+        if total.node.isKnown, size.node.isKnown, UInt64(i.largest) + size.node.bits.x <= total.node.bits.x { return body(address(i)) }
+        If(total >= size) { body(address(min(i, total - size))) }
+    }
+    /// Two to four numbers that lie one after the other, without the distances that vectors of the host have.
+    func several<V: HostVector>(_ i: uint) -> Vector<V> {
+        @Local var v = Vector<V>(repeating: Value<V.Scalar>(node: Node(known: V.Scalar.shaderType, .zero)))
+        within(i, uint(Int(V.shaderType.lanes)), V.shaderType) { v = Vector(node: Recording.add(.load, V.shaderType, $0, y: V.Scalar.shaderType.byteCount)) }
+        return v
+    }
+    func setSeveral<V: HostVector>(_ v: Vector<V>, _ i: uint) { within(i, uint(Int(V.shaderType.lanes)), V.shaderType) { Recording.add(.store, .nothing, $0, v.node, y: V.Scalar.shaderType.byteCount) } }
     /// What is behind `i`, as if nothing were before it.
     package func from(_ i: uint) -> Memory { var m = self; m.start = start.map { $0 + i } ?? i; m.count = select(i < count, count - i, 0); return m }
 }
@@ -68,6 +84,11 @@ public struct Reads<T>: Sendable {
 extension Reads where T: HostValue {
     public subscript(i: uint) -> T.Shader { loaded(memory.address(i, T.shaderType)) }
     public subscript<I: HostInteger>(i: Value<I>) -> T.Shader { @_disfavoredOverload get { self[uint(i)] } }
+}
+
+extension Reads where T: HostNumber {
+    /// Two to four numbers from `i` on, as they lie one after the other: `heights[i, as: float4.self]`. If there aren't as many behind it, it is the last ones.
+    public subscript<V: HostVector>(i: uint, as type: Vector<V>.Type) -> Vector<V> where V.Scalar == T { memory.several(i) }
 }
 
 /// What each thread writes at its own place, and nobody else. So it doesn't matter who is first.
@@ -104,13 +125,16 @@ extension Shares where T: HostValue {
     }
     public subscript<I: HostInteger>(i: Value<I>) -> T.Shader { @_disfavoredOverload get { self[uint(i)] } nonmutating set { self[uint(i)] = newValue } }
 }
+extension Shares where T: HostNumber {
+    public subscript<V: HostVector>(i: uint, as type: Vector<V>.Type) -> Vector<V> where V.Scalar == T { get { memory.several(i) } nonmutating set { memory.setSeveral(newValue, i) } }
+}
 extension Shares where T: HostAtomic {
     /// One that several threads can change at once without losing anything.
     public func atomic(_ i: uint) -> Atomic<T> { Atomic(.memory(memory.address(i, T.shaderType))) }
 }
 
 /// Where a thread is, as a place that no other thread has.
-public struct Own: Sendable { package let index: uint, position: uint2 }
+public struct Own: Sendable { package let index: uint, position: uint3 }
 
 extension Reads {
     /// The same memory as values of another type. What is left over at the end is left out.

@@ -200,7 +200,7 @@ extension CanvasOf where Use == OnlyPaint, Form == Flat {
     /// The pixel that is this thread's own.
     public subscript(own: Own) -> Color {
         @available(*, unavailable, message: "a Canvas is only painted on; a MutableTexture can be read too") get { Color() }
-        nonmutating set { write(newValue, at: own.position) }
+        nonmutating set { write(newValue, at: own.position.xy) }
     }
 }
 extension CanvasOf where Use == PaintAndRead {
@@ -209,7 +209,7 @@ extension CanvasOf where Use == PaintAndRead {
     public func settle() { Recording.add(.textureFence, .nothing, glance.node) }
 }
 extension CanvasOf where Use == PaintAndRead, Form == Flat {
-    public subscript(own: Own) -> Color { get { self[own.position] } nonmutating set { self[own.position] = newValue } }
+    public subscript(own: Own) -> Color { get { self[own.position.xy] } nonmutating set { self[own.position.xy] = newValue } }
 }
 extension CanvasOf where Use == PaintAndRead, T: HostAtomic & FixedWidthInteger {
     /// The first number of a pixel, as one that several threads can change at once without losing anything. The texture has one number of 32 or 64 bits for each pixel.

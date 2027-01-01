@@ -68,7 +68,7 @@ extension GroupInputs {
 
 public struct KernelInputs: GroupInputs {
     /// The place that only this thread writes to.
-    public var own: Own { let p = position, n = size; return Own(index: p.x + n.x * (p.y + n.y * p.z), position: p.xy) }
+    public var own: Own { let p = position, n = size; return Own(index: p.x + n.x * (p.y + n.y * p.z), position: p) }
     /// How many threads there are in each direction.
     public var size: uint3 { input(.gridSize) }
 

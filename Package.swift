@@ -13,6 +13,7 @@ let package = Package(
         .library(name: "ShaderDialect", targets: ["ShaderDialect"]),
         .library(name: "ShaderShapes", targets: ["ShaderShapes"]),
         .library(name: "ShaderRays", targets: ["ShaderRays"]),
+        .library(name: "ShaderTensors", targets: ["ShaderTensors"]),
         .library(name: "ShaderIR", targets: ["ShaderIR"]),
         .library(name: "AIR", targets: ["AIR"]),
     ],
@@ -25,6 +26,7 @@ let package = Package(
         .target(name: "ShaderDialect", dependencies: ["ShaderDialectPlugin", "Shaders"], swiftSettings: settings),
         .target(name: "ShaderShapes", dependencies: ["Shaders", "ShaderDialect"], swiftSettings: settings),
         .target(name: "ShaderRays", dependencies: ["Shaders"], swiftSettings: settings),
-        .testTarget(name: "ShaderTests", dependencies: ["Shaders", "ShaderDialect", "ShaderShapes", "ShaderRays", "AIR"], swiftSettings: settings),
+        .target(name: "ShaderTensors", dependencies: ["Shaders"], swiftSettings: settings),
+        .testTarget(name: "ShaderTests", dependencies: ["Shaders", "ShaderDialect", "ShaderShapes", "ShaderRays", "ShaderTensors", "AIR"], swiftSettings: settings),
     ]
 )
