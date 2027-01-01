@@ -120,6 +120,8 @@ extension TextureLayers: ShaderArgument { public init(from inputs: some ShaderIn
 extension TextureCube: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.textureCube(of: T.self) } }
 extension TextureVolume: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.textureVolume(of: T.self) } }
 extension TextureDepth: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.textureDepth() } }
+/// As many as there are, whose handles are in an array.
+extension Textures: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.textures(of: T.self) } }
 extension Canvas: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.canvas(of: T.self) } }
 extension CanvasLayers: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.canvasLayers(of: T.self) } }
 extension CanvasVolume: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.canvasVolume(of: T.self) } }

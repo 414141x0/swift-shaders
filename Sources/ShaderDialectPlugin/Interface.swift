@@ -48,7 +48,7 @@ struct Interface {
                 guard let word = type.first else { throw Mistake(message: "the type of `\(first.text)` has to be written down", place: first.place) }
                 var a = Argument(name: first.text, type: Rewriter.text(type).trimmed)
                 switch word.text {
-                case "Reads": a.use = .reads; a.isArray = true
+                case "Reads", "Textures": a.use = .reads; a.isArray = true
                 case "Writes", "Shares": a.use = .writes; a.isArray = true
                 case let t where t.hasPrefix("Texture"): a.use = .reads
                 case let t where t.hasPrefix("Canvas"): a.use = .writes
