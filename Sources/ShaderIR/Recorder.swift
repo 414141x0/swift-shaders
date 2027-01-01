@@ -86,13 +86,12 @@ public struct Recorder: Sendable {
     /// Where a field is. That of a handle is a pointer to bytes.
     func argumentAddress(_ type: ValueType, at offset: Int) -> Instruction { Instruction(.address, .pointer(to: type.form == .number ? type : ValueType(.uint8), in: .constant), arguments, y: Int32(offset)) }
     mutating func argument(_ type: ValueType, at offset: Int) -> Ref { let p = add(argumentAddress(type, at: offset)); return add(Instruction(.load, type, p)) }
-    /// Where the shader tells of an index that there isn't. That comes behind the arguments, and where they end isn't known before the end.
-    public mutating func report() -> Ref { program.reports = true; return argument(.pointer(to: .uint, in: .device), at: -1) }
-
     public mutating func input(_ i: Input, _ type: ValueType) -> Ref {
         if let n = program.inputs.firstIndex(where: { $0.0 == i }) { return inputs[n] }
         program.inputs.append((i, type))
-        inputs.append(add(Instruction(.input, type, x: Int32(program.inputs.count - 1))))
+        // It is there everywhere, even if this is a place where nobody comes.
+        program.instructions.append(Instruction(.input, type, x: Int32(program.inputs.count - 1)))
+        inputs.append(Ref(instruction: program.instructions.count - 1))
         return inputs[inputs.count - 1]
     }
 
@@ -222,7 +221,6 @@ public struct Recorder: Sendable {
     public consuming func finished() -> Program {
         finish(with: [])
         for i in program.instructions.indices {
-            if program.instructions[i].op == .address, program.instructions[i].y < 0 { program.instructions[i].y = Int32(program.reportOffset) }
             program.instructions[i].a = resolved(program.instructions[i].a)
             program.instructions[i].b = resolved(program.instructions[i].b)
             program.instructions[i].c = resolved(program.instructions[i].c)

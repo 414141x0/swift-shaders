@@ -25,11 +25,10 @@ struct Machine {
     }
 
     /// The struct of arguments, and the buffers in it.
-    func arguments(_ p: Program, _ given: [Argument], report: (any MTLBuffer)? = nil) -> (bytes: [UInt8], buffers: [any MTLBuffer], textures: [any MTLTexture]) {
+    func arguments(_ p: Program, _ given: [Argument]) -> (bytes: [UInt8], buffers: [any MTLBuffer], textures: [any MTLTexture]) {
         var bytes = [UInt8](repeating: 0, count: p.hostBytes), buffers: [any MTLBuffer] = [], textures: [any MTLTexture] = []
         func put(_ x: UInt64, _ n: Int, at i: Int) { for k in 0..<n { bytes[i + k] = UInt8(truncatingIfNeeded: x >> (8 * UInt64(k))) } }
         precondition(given.count == p.fields.reduce(0) { $0 + ($1.kind == .texture ? $1.count : 1) - ($1.stride > 0 ? 1 : 0) })
-        if p.reports, let report { put(report.gpuAddress, 8, at: p.reportOffset) }
         var i = 0, isCount = false
         for f in p.fields {
             // Behind a buffer there is its count.
@@ -57,9 +56,9 @@ struct Machine {
         let pipeline = try device.makeComputePipelineState(function: function(s))
         // Other tests may have asked for reports meanwhile.
         let report = report ?? (s.program.reports ? device.makeBuffer(length: 32) : nil)
-        let (bytes, buffers, textures) = arguments(s.program, given, report: report)
+        let (bytes, buffers, textures) = arguments(s.program, given)
         let commands = queue.makeCommandBuffer()!, encoder = commands.makeComputeCommandEncoder()!
-        if let report { encoder.useResource(report, usage: [.read, .write]) }
+        if let report { encoder.setBuffer(report, offset: 0, index: 1) }
         encoder.setComputePipelineState(pipeline)
         if !bytes.isEmpty { unsafe encoder.setBytes(bytes, length: bytes.count, index: 0) }
         for b in buffers { encoder.useResource(b, usage: [.read, .write]) }

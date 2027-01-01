@@ -91,6 +91,9 @@ public enum Input: Equatable, Sendable {
     case varying(Int, Blend), ofTriangle(Int)
     /// What is in target `n` already.
     case target(Int)
+    /// Where to tell of an index that there isn't: four numbers in a buffer of the host, which are 0 before. The first is 1 afterwards. Then come the number of the array,
+    /// from 1 on, the index, and how much there is.
+    case report
 }
 
 public enum Output: Equatable, Sendable { case position, pointSize, varying(Int), target(Int), depth }
@@ -118,12 +121,10 @@ public struct Program: Sendable {
     public var fields: [Field] = []
     /// How many bytes the struct of arguments has.
     public var argumentBytes = 0
-    /// Whether it tells when it was given an index that there isn't. Behind the arguments the host says where then: a pointer to four numbers, which are 0 before.
-    /// The first is 1 afterwards. Then come the number of the buffer, from 1 on, the index, and how much there is.
-    public var reports = false
-    public var reportOffset: Int { (argumentBytes + 7) & ~7 }
     /// What the host has to write in all.
-    public var hostBytes: Int { ((reports ? reportOffset + 8 : argumentBytes) + 15) & ~15 }
+    public var hostBytes: Int { (argumentBytes + 15) & ~15 }
+    /// Whether it wants to know where to tell of an index that there isn't.
+    public var reports: Bool { inputs.contains { $0.0 == .report } }
     public var blockCount = 0
     /// Whether nothing may be computed in another order, and what isn't a number has to stay so.
     public var isPrecise = false

@@ -36,18 +36,23 @@ public typealias float8x8 = SIMDGroupMatrix<Float>
 public typealias half8x8 = SIMDGroupMatrix<Float16>
 
 extension Memory {
-    /// Where a matrix is whose rows are `row` numbers apart. It is moved back if it would lead beyond the end.
-    fileprivate func matrix(_ i: uint, _ type: ValueType, row: Int) -> Node {
+    /// Does something with the place of a matrix whose rows are `row` numbers apart, if there is room for one. It is moved back if it would lead beyond the end.
+    fileprivate func atMatrix(_ i: uint, _ type: ValueType, row: Int, _ body: (Node) -> Void) {
         precondition(row >= 8, "rows of eight numbers would overlap")
         let needed = uint(7 * row + 8)
-        return address(min(i, max(count, needed) - needed), type)
+        If(count >= needed) { body(address(min(i, count - needed), type)) }
+    }
+    fileprivate func matrix<T: HostFraction>(_ i: uint, row: Int) -> SIMDGroupMatrix<T> {
+        @Local var m = SIMDGroupMatrix<T>()
+        atMatrix(i, T.shaderType, row: row) { m = SIMDGroupMatrix(.call, $0, x: row, function: .matrixLoad) }
+        return m
     }
 }
 extension Reads where T: HostFraction {
-    /// The matrix that starts at `i` and whose rows are `row` numbers apart. There has to be room for one at least.
-    public func matrix(at i: uint, row: Int) -> SIMDGroupMatrix<T> { SIMDGroupMatrix(.call, memory.matrix(i, T.shaderType, row: row), x: row, function: .matrixLoad) }
+    /// The matrix that starts at `i` and whose rows are `row` numbers apart. It is zero if there is no room for one.
+    public func matrix(at i: uint, row: Int) -> SIMDGroupMatrix<T> { memory.matrix(i, row: row) }
 }
 extension Shares where T: HostFraction {
-    public func matrix(at i: uint, row: Int) -> SIMDGroupMatrix<T> { SIMDGroupMatrix(.call, memory.matrix(i, T.shaderType, row: row), x: row, function: .matrixLoad) }
-    public func setMatrix(_ m: SIMDGroupMatrix<T>, at i: uint, row: Int) { Recording.add(.call, .nothing, m.node, memory.matrix(i, T.shaderType, row: row), x: row, function: .matrixStore) }
+    public func matrix(at i: uint, row: Int) -> SIMDGroupMatrix<T> { memory.matrix(i, row: row) }
+    public func setMatrix(_ m: SIMDGroupMatrix<T>, at i: uint, row: Int) { memory.atMatrix(i, T.shaderType, row: row) { Recording.add(.call, .nothing, m.node, $0, x: row, function: .matrixStore) } }
 }

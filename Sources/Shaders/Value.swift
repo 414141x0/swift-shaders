@@ -10,7 +10,7 @@ public protocol ShaderValue: Sendable {
     init(node: Node)
 }
 /// Those that can be in memory, as a type of Swift.
-public protocol StoredValue: ShaderValue { associatedtype Host: HostValue }
+public protocol StoredValue: ShaderValue { associatedtype Host: HostValue where Host.Shader == Self }
 /// Numbers, and vectors of them.
 public protocol NumberValue: ShaderValue {
     /// What a comparison of two gives: `bool`, or as many as there are lanes.
@@ -94,14 +94,14 @@ public protocol HostValue: Sendable {
     /// The bits of each lane.
     var shaderBits: SIMD4<UInt32> { get }
 }
-public protocol HostScalar: HostValue {}
+public protocol HostScalar: HostValue where Shader == Value<Self> {}
 public protocol HostNumberProtocol: HostScalar {}
 public protocol HostFractionProtocol: HostNumberProtocol {}
 public protocol HostIntegerProtocol: HostNumberProtocol {}
 public typealias HostNumber = HostNumberProtocol & SIMDScalar
 public typealias HostFraction = HostFractionProtocol & SIMDScalar
 public typealias HostInteger = HostIntegerProtocol & SIMDScalar
-public protocol HostVector: HostValue, SIMD { associatedtype Truth: FlagCount }
+public protocol HostVector: HostValue, SIMD where Scalar: HostNumber, Shader == Vector<Self> { associatedtype Truth: FlagCount }
 public protocol FlagCount { static var count: Int { get } }
 public enum Lanes2: FlagCount { @inlinable public static var count: Int { 2 } }
 public enum Lanes3: FlagCount { @inlinable public static var count: Int { 3 } }

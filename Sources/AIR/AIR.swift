@@ -70,8 +70,7 @@ public enum AIR {
         // The parameters: what the GPU gives, then the struct of all arguments.
         var parameters = p.inputs.map { m.type($0.1) }
         if !p.fields.isEmpty {
-            var fields = p.fields.map { f in let t = m.type(isBound && f.isHandle ? ValueType(.uint64) : f.type); return f.count == 1 ? t : m.array(of: t, f.count) }
-            if p.reports { fields.append(m.type(.pointer(to: .uint, in: .device))) }
+            let fields = p.fields.map { f in let t = m.type(isBound && f.isHandle ? ValueType(.uint64) : f.type); return f.count == 1 ? t : m.array(of: t, f.count) }
             let all = m.structure(fields, packed: false)
             parameters.append(m.pointer(to: all, .constant))
             if isBound { for f in p.fields where f.isHandle { let t = m.type(f.type); parameters.append(f.count == 1 ? t : m.copied(m.array(of: t, f.count), parameter: parameters.count)) } }
@@ -135,8 +134,10 @@ public enum AIR {
             case .varying(let n, let blend): ["fragment_input", "user(v\(n))"] + (blend == .flat ? ["flat"] : blend == .smooth ? ["center", "perspective"] : ["center", "no_perspective"])
             case .ofTriangle(let n): ["fragment_input", "user(p\(n))", "flat"]
             case .target: ["render_target"]
+            case .report: ["buffer", "location_index"]
             }
             var parts: [Part] = [.number(i)] + what.map { .text($0.utf8.last == 0x29 ? $0 : "air." + $0) }
+            if input == .report { parts += [.number(1), .number(1), .text("air.read_write"), .text("air.address_space"), .number(1), .text("air.arg_type_size"), .number(4), .text("air.arg_type_align_size"), .number(4)] }
             if case .target(let n) = input { parts.append(.number(n)) }
             inputs.append(m.node(parts + [.text("air.arg_type_name"), .text(name(type)), .text("air.arg_name"), .text("")]))
         }
@@ -162,7 +163,6 @@ public enum AIR {
                 place += f.count
             }
             for f in p.fields { field(isBound && f.isHandle ? Field(kind: .value, type: ValueType(.uint64), offset: f.offset, count: f.count) : f) }
-            if p.reports { field(Field(kind: .writes, type: .pointer(to: .uint, in: .device), offset: p.reportOffset, stride: 4)) }
             let size = p.hostBytes
             inputs.append(m.node([.number(p.inputs.count), .text("air.indirect_buffer"), .text("air.buffer_size"), .number(size), .text("air.location_index"), .number(0), .number(1), .text("air.read"), .text("air.address_space"), .number(2), .text("air.struct_type_info"), .node(m.node(parts)), .text("air.arg_type_size"), .number(size), .text("air.arg_type_align_size"), .number(16), .text("air.arg_type_name"), .text("Arguments"), .text("air.arg_name"), .text("arguments")]))
             var textures = 0, samplers = 0
