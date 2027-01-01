@@ -104,7 +104,7 @@ struct Module {
     private(set) var functions: [(name: String, type: Int, effect: Int, isOurs: Bool)] = [], declared: [UInt64: (Value, Int)] = [:]
     private var globals: [(type: Int, space: Space, start: Value?, isConstant: Bool, alignment: Int, name: String)] = []
 
-    mutating func define(_ name: String, type: Int) -> Value { functions.append((name, type, 0, true)); return Value(.function, functions.count - 1) }
+    mutating func define(_ name: String, type: Int) -> Value { functions.append((name, type, copies.isEmpty ? 0 : Effect.changes.rawValue + 2, true)); return Value(.function, functions.count - 1) }
     /// A function of the GPU, with its type. `key` is its own.
     mutating func declared(_ key: UInt64, _ effect: Effect, _ result: Int, _ parameters: [Int], _ name: () -> String) -> (Value, Int) {
         if let f = declared[key] { return f }
@@ -114,6 +114,9 @@ struct Module {
         declared[key] = f
         return f
     }
+    /// A parameter of our function that is a pointer to something of its own.
+    mutating func copied(_ type: Int, parameter: Int) -> Int { copies.append((parameter, type)); return pointer(to: type, .thread) }
+    private var copies: [(parameter: Int, type: Int)] = []
     /// Gives a pointer to it.
     mutating func global(_ type: Int, _ space: Space, start: Value?, isConstant: Bool, alignment: Int, name: String) -> Value {
         globals.append((type, space, start, isConstant, alignment, name))
@@ -162,10 +165,11 @@ struct Module {
         s.beginBlock(13, width: 5); s.record(1, text: "LLVM"); s.record(2, [0]); s.endBlock()
         s.beginBlock(8)
         s.record(1, [1])
-        writeAttributes(&s)
         s.beginBlock(17); s.record(1, [types.count])
         for t in types { if !t.name.isEmpty { s.record(19, text: t.name) }; s.record(t.code, t.operands) }
         s.endBlock()
+        // They name types, so they come after them.
+        writeAttributes(&s)
         s.record(2, text: triple); s.record(3, text: AIR.layout)
         for g in globals {
             s.record(7, [g.type, g.space.number << 2 | 2 | (g.isConstant ? 1 : 0), g.start.map { number($0, 0, 0) + 1 } ?? 0, 3, log2(g.alignment) + 1, 0])
@@ -229,9 +233,11 @@ struct Module {
         let sets: [[Int]] = [[18, 61, 20], [18, 61, 45, 21], [18, 61, 45, 21, 43], [18, 61, 45], [18, 61, 43], [18, 61]]
         s.beginBlock(10)
         for (i, kinds) in sets.enumerated() { s.record(3, [i + 1, 0xFFFF_FFFF] + kinds.flatMap { [0, $0] }) }
+        for (i, c) in copies.enumerated() { s.record(3, [sets.count + 1 + i, c.parameter + 1, 6, 3, c.type]) }
         s.endBlock()
         s.beginBlock(9)
         for i in sets.indices { s.record(2, [i + 1]) }
+        if !copies.isEmpty { s.record(2, copies.indices.map { sets.count + 1 + $0 }) }
         s.endBlock()
     }
 }

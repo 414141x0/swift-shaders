@@ -6,13 +6,15 @@ import ShaderIR
 /// Writes one program into a module.
 struct Lowering {
     let program: Program
+    /// Whether textures and samplers are parameters of their own, as simulators want it, instead of numbers among the arguments.
+    let isBound: Bool
     var body = Body(), values: [Value] = [], results = 0
     /// The number that each label's block has.
     var blocks: [Int] = []
     /// How freely numbers with a fraction may be computed: in any order, and with fused and approximate operations, but what isn't a number stays so.
     var flags = 0
 
-    init(_ p: Program) { program = p; flags = p.isPrecise ? 0 : 0b1111_1000 }
+    init(_ p: Program, isBound: Bool) { program = p; self.isBound = isBound; flags = p.isPrecise ? 0 : 0b1111_1000 }
 
     mutating func result() -> Value { results += 1; return Value(.result, results - 1) }
     mutating func put(_ code: Int, _ operands: [Operand]) { body.records.append(Record(code: code, operands: operands)) }
@@ -22,7 +24,7 @@ struct Lowering {
     func type(_ r: Ref) -> ValueType { program.type(of: r) }
 
     mutating func lower(into m: inout Module) -> Body {
-        body.parameterCount = program.inputs.count + (program.fields.isEmpty ? 0 : 1)
+        body.parameterCount = program.inputs.count + (program.fields.isEmpty ? 0 : 1) + (isBound ? program.fields.count { $0.isHandle } : 0)
         body.blockCount = program.blockCount
         let n = program.instructions.count
         values = [Value](repeating: Value(.result, 0), count: n)
@@ -128,6 +130,7 @@ struct Lowering {
             return address(whole, g, [m.wide(0), m.wide(0)])
         case .arguments: return program.fields.isEmpty ? values[0] : cast(11, Value(.parameter, program.inputs.count), m.type(t))
         case .input: return Value(.parameter, Int(i.x))
+        case .handle: return handle(i, &m)
         case .fixedSampler: return m.sampler(UInt64(UInt32(bitPattern: i.x)) | UInt64(UInt32(bitPattern: i.y)) << 32)
         case .sample, .readTexture, .writeTexture, .textureSize: return texture(i, &m)
         case .barrier:
@@ -172,6 +175,21 @@ struct Lowering {
             return "air.convert" + into + of
         }
         return call(f, [a])
+    }
+
+    /// A texture or a sampler.
+    mutating func handle(_ i: Instruction, _ m: inout Module) -> Value {
+        let n = Int(i.x), f = program.fields[n], type = m.type(f.type), wide = m.type(ValueType(.uint64))
+        if isBound {
+            let parameter = Value(.parameter, program.inputs.count + 1 + program.fields[..<n].count { $0.isHandle })
+            if f.count == 1 { return parameter }
+            let p = address(m.array(of: type, f.count), parameter, [m.wide(0), cast(1, value(i.a, &m), wide)])
+            return make(20, [.back(p), .number(type), .number(4), .number(0)])
+        }
+        let byte = ValueType(.uint8), all = cast(11, Value(.parameter, program.inputs.count), m.type(.pointer(to: byte, in: .constant)))
+        var place = m.wide(f.offset)
+        if i.a != .none { place = binary(0, place, binary(2, cast(1, value(i.a, &m), wide), m.wide(8))) }
+        return load(f.type, cast(11, address(m.type(byte), all, [place]), m.pointer(to: type, .constant)), &m)
     }
 
     mutating func address(_ i: Instruction, _ m: inout Module) -> Value {

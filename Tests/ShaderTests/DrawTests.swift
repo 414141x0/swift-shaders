@@ -11,9 +11,9 @@ private struct Corner: Varyings {
 
 extension Machine {
     /// Draws a strip of four corners into a texture of 8 × 8 pixels.
-    func draw(_ vertex: Shader, _ fragment: Shader, instances: Int = 1, _ given: [Argument] = []) throws -> [UInt8] {
+    func draw(_ vertex: Shader, _ fragment: Shader, instances: Int = 1, bindsTextures: Bool = false, _ given: [Argument] = []) throws -> [UInt8] {
         let d = MTLRenderPipelineDescriptor()
-        d.vertexFunction = try function(vertex); d.fragmentFunction = try function(fragment); d.colorAttachments[0].pixelFormat = .rgba8Unorm
+        d.vertexFunction = try function(vertex); d.fragmentFunction = try function(fragment, bindsTextures: bindsTextures); d.colorAttachments[0].pixelFormat = .rgba8Unorm
         let pipeline = try device.makeRenderPipelineState(descriptor: d), target = texture(.rgba8Unorm, 8, 8, [.renderTarget, .shaderRead])
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target; pass.colorAttachments[0].loadAction = .clear; pass.colorAttachments[0].storeAction = .store
@@ -23,7 +23,7 @@ extension Machine {
         let (bytes, buffers, textures) = arguments(fragment.program, given)
         if !bytes.isEmpty { unsafe encoder.setFragmentBytes(bytes, length: bytes.count, index: 0) }
         for b in buffers { encoder.useResource(b, usage: .read, stages: .fragment) }
-        for t in textures { encoder.useResource(t, usage: .read, stages: .fragment) }
+        for (i, t) in textures.enumerated() { if bindsTextures { encoder.setFragmentTexture(t, index: i) } else { encoder.useResource(t, usage: .read, stages: .fragment) } }
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: instances)
         encoder.endEncoding(); commands.commit(); commands.waitUntilCompleted()
         try #require(commands.error == nil)
@@ -59,15 +59,15 @@ extension Machine {
             for k in 0..<4 { #expect(abs(Int(p[x * 4 + k]) - want[k]) <= 1, "\(x) \(k)") }
         }
     }
-    /// The GPU chooses among textures, and takes the level that fits.
-    @Test func textures() throws {
-        let m = Machine.shared, red = m.texture(.rgba8Unorm, 1, 1, .shaderRead, [255, 0, 0, 255]), green = m.texture(.rgba8Unorm, 1, 1, .shaderRead, [0, 255, 0, 255])
+    /// The GPU chooses among textures, and takes the level that fits. It works with their numbers, and bound one by one as in simulators.
+    @Test(arguments: [false, true]) func textures(areBound: Bool) throws {
+        let m = Machine.shared, red = m.texture(.rgba8Unorm, 1, 1, .shaderRead, [255, 0, 0, 255]), green = m.texture(.rgba8Unorm, 1, 1, .shaderRead, [0, 255, 0, 255]), blue = m.texture(.rgba8Unorm, 1, 1, .shaderRead, [0, 0, 255, 255])
         let s = Shader.fragment("choose", of: Corner.self) { f, c in
-            let all = f.textures(count: 2), k = f.value(float.self)
-            return all[uint(f.position.x) / 4].sample(c.place) * half(k)
+            let one = f.texture(), all = f.textures(count: 2), k = f.value(float.self)
+            return all[uint(f.position.x) / 4].sample(c.place) * half(k) + one.sample(c.place) * half4(0, 0, 1, 0)
         }
-        let p = try m.draw(Self.everywhere, s, [.texture(red), .texture(green), value(0.5)])
-        #expect(Array(p[0..<4]) == [128, 0, 0, 128] && Array(p[28..<32]) == [0, 128, 0, 128])
+        let p = try m.draw(Self.everywhere, s, bindsTextures: areBound, [.texture(blue), .texture(red), .texture(green), value(0.5)])
+        #expect(Array(p[0..<4]) == [128, 0, 255, 128] && Array(p[28..<32]) == [0, 128, 255, 128])
     }
     @Test func severalInOneLibrary() throws {
         let all = (1...3).map { n in Shader.kernel("k\(n)") { p in p.writes(uint.self)[p.own] = p.index * uint(n) } } + [Self.everywhere]

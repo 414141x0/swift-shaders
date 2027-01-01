@@ -54,10 +54,16 @@ public struct Canvas<T: HostNumber>: Sendable {
 
 /// Several textures, of which the GPU chooses.
 public struct Textures<T: HostNumber>: Sendable {
-    let memory: Memory
-    public var count: uint { memory.count }
+    /// They are in a field of the arguments, or their numbers are in a buffer.
+    enum Source { case field(Int), memory(Memory) }
+    let source: Source
+    public let count: uint
+    /// If there is no such texture, it is the last one.
     public subscript(i: uint) -> Texture<T> {
-        let p = memory.address(i, ValueType(.uint64))
-        return Texture(Recording.add(.load, .texture(.flat, of: T.shaderType.scalar, .sample), p))
+        let type = ValueType.texture(.flat, of: T.shaderType.scalar, .sample)
+        switch source {
+        case .field(let n): return Texture(Recording.add(.handle, type, min(i, count - 1).node, x: n))
+        case .memory(let m): return Texture(Recording.add(.load, type, m.address(i, ValueType(.uint64))))
+        }
     }
 }

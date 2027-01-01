@@ -27,10 +27,13 @@ public enum AIR {
     static let layout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
 
     /// A library with these programs, as Metal reads it from a file.
-    public static func library(_ programs: [Program], for platform: Platform = .current) -> [UInt8] {
+    /// - Parameter bindsTextures: Whether textures and samplers are bound one by one, in the order of the arguments, instead of being found by their numbers. Simulators
+    ///   can't do it in another way.
+    public static func library(_ programs: [Program], for platform: Platform = .current, bindsTextures: Bool? = nil) -> [UInt8] {
+        let isBound = bindsTextures ?? (platform == .iOSSimulator)
         var entries: [UInt8] = [], code: [UInt8] = []
         for (i, p) in programs.enumerated() {
-            let bitcode = bitcode(p, for: platform)
+            let bitcode = bitcode(p, for: platform, isBound)
             var tags: [UInt8] = []
             func tag(_ name: String, _ bytes: [UInt8]) { tags.append(contentsOf: name.utf8); tags.append(bytes.count, size: 2); tags.append(contentsOf: bytes) }
             func numbers(_ xs: [Int], size: Int) -> [UInt8] { var b: [UInt8] = []; for x in xs { b.append(x, size: size) }; return b }
@@ -60,21 +63,22 @@ public enum AIR {
     }
 
     /// One program as a module of LLVM, in the wrapper that Apple's tools put around it.
-    static func bitcode(_ p: Program, for platform: Platform) -> [UInt8] {
+    static func bitcode(_ p: Program, for platform: Platform, _ isBound: Bool) -> [UInt8] {
         var m = Module()
         let u = m.type(.uint)
         // The parameters: what the GPU gives, then the struct of all arguments.
         var parameters = p.inputs.map { m.type($0.1) }
         if !p.fields.isEmpty {
-            var fields = p.fields.map { f in let t = m.type(f.type); return f.count == 1 ? t : m.array(of: t, f.count) }
+            var fields = p.fields.map { f in let t = m.type(isBound && f.isHandle ? ValueType(.uint64) : f.type); return f.count == 1 ? t : m.array(of: t, f.count) }
             if p.bufferCount > 0 { fields.append(p.bufferCount == 1 ? u : m.array(of: u, p.bufferCount)) }
             let all = m.structure(fields, packed: false)
             parameters.append(m.pointer(to: all, .constant))
+            if isBound { for f in p.fields where f.isHandle { let t = m.type(f.type); parameters.append(f.count == 1 ? t : m.copied(m.array(of: t, f.count), parameter: parameters.count)) } }
         }
         let type = m.function(Lowering.resultType(p, &m), parameters), function = m.define(p.name, type: type)
-        var lowering = Lowering(p)
+        var lowering = Lowering(p, isBound: isBound)
         let body = lowering.lower(into: &m)
-        describe(p, .value(m.pointer(to: type, .thread), function), &m)
+        describe(p, .value(m.pointer(to: type, .thread), function), isBound, &m)
 
         let pair = m.array(of: u, 2)
         let flags: [(Int, String, Int)] = [(1, "wchar_size", 4), (7, "frame-pointer", 2), (7, "air.max_device_buffers", 31), (7, "air.max_constant_buffers", 31), (7, "air.max_threadgroup_buffers", 31), (7, "air.max_textures", 128), (7, "air.max_read_write_textures", 8), (7, "air.max_samplers", 16)]
@@ -94,7 +98,7 @@ public enum AIR {
     }
 
     /// Says what the parameters and results of a program are.
-    static func describe(_ p: Program, _ function: Part, _ m: inout Module) {
+    static func describe(_ p: Program, _ function: Part, _ isBound: Bool, _ m: inout Module) {
         let results = p.outputs.map { output, type -> Int in
             let rest: [Part] = [.text("air.arg_type_name"), .text(name(type)), .text("air.arg_name"), .text("")]
             switch output {
@@ -144,21 +148,31 @@ public enum AIR {
                 let type = name(f.type)
                 switch f.kind {
                 case .reads, .writes: info += [.text(f.kind == .reads ? "air.read" : "air.read_write"), .text("air.address_space"), .number(1), .text("air.arg_type_size"), .number(f.stride), .text("air.arg_type_align_size"), .number(f.type.pointee.byteCount)]
-                case .texture: info += [.text(["air.sample", "air.read", "air.write", "air.read_write"][Int(f.type.access.rawValue)])]
+                case .texture: info.append(.text(access(f.type)))
                 default: break
                 }
                 info += [.text("air.arg_type_name"), .text(type), .text("air.arg_name"), .text("")]
                 parts += [.number(f.offset), .number(f.type.byteCount), .number(f.count == 1 ? 0 : f.count), .text(type), .text(""), .text("air.indirect_argument"), .node(m.node(info))]
                 place += f.count
             }
-            for f in p.fields { field(f) }
+            for f in p.fields { field(isBound && f.isHandle ? Field(kind: .value, type: ValueType(.uint64), offset: f.offset, count: f.count) : f) }
             if p.bufferCount > 0 { field(Field(kind: .value, type: .uint, offset: p.countsOffset, count: p.bufferCount)) }
             let size = (p.countsOffset + 4 * p.bufferCount + 15) & ~15
             inputs.append(m.node([.number(p.inputs.count), .text("air.indirect_buffer"), .text("air.buffer_size"), .number(size), .text("air.location_index"), .number(0), .number(1), .text("air.read"), .text("air.address_space"), .number(2), .text("air.struct_type_info"), .node(m.node(parts)), .text("air.arg_type_size"), .number(size), .text("air.arg_type_align_size"), .number(16), .text("air.arg_type_name"), .text("Arguments"), .text("air.arg_name"), .text("arguments")]))
+            var textures = 0, samplers = 0
+            if isBound {
+                for f in p.fields where f.isHandle {
+                    let isTexture = f.kind == .texture
+                    let what: [Part] = [.number(inputs.count), .text(isTexture ? "air.texture" : "air.sampler"), .text("air.location_index"), .number(isTexture ? textures : samplers), .number(f.count)]
+                    inputs.append(m.node(what + (isTexture ? [.text(access(f.type))] : []) + [.text("air.arg_type_name"), .text(f.count == 1 ? name(f.type) : "array<\(name(f.type)), \(f.count)>"), .text("air.arg_name"), .text("")]))
+                    if isTexture { textures += f.count } else { samplers += f.count }
+                }
+            }
         }
         m.name(p.stage == .kernel ? "air.kernel" : p.stage == .vertex ? "air.vertex" : "air.fragment", [m.node([function, .node(m.node(results.map { .node($0) })), .node(m.node(inputs.map { .node($0) }))])])
     }
 
+    static func access(_ t: ValueType) -> String { ["air.sample", "air.read", "air.write", "air.read_write"][Int(t.access.rawValue)] }
     /// What Metal calls a type.
     static func name(_ t: ValueType) -> String {
         let number = switch t.scalar { case .bool: "bool"; case .int8: "char"; case .uint8: "uchar"; case .int16: "short"; case .uint16: "ushort"; case .int32: "int"; case .uint32: "uint"; case .int64: "long"; case .uint64: "ulong"; case .half: "half"; case .float: "float" }

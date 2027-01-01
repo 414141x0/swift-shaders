@@ -68,13 +68,15 @@ public struct Recorder: Sendable {
 
     // MARK: Arguments
 
-    /// The next field of the struct of arguments.
-    public mutating func field(_ kind: Field.Kind, _ type: ValueType, count: Int = 1, stride: Int = 0, each: Int = 0) -> Ref {
-        let size = type.byteCount
-        let offset = (program.argumentBytes + size - 1) / size * size
+    /// The next field of the struct of arguments: a value, or a pointer.
+    public mutating func field(_ kind: Field.Kind, _ type: ValueType, stride: Int = 0, each: Int = 0) -> Ref { argument(type, at: place(kind, type, 1, stride, each)) }
+    /// The next field, which has textures or samplers. Gives its number.
+    public mutating func handles(_ kind: Field.Kind, _ type: ValueType, count: Int) -> Int { _ = place(kind, type, count, 0, 0); return program.fields.count - 1 }
+    private mutating func place(_ kind: Field.Kind, _ type: ValueType, _ count: Int, _ stride: Int, _ each: Int) -> Int {
+        let size = type.byteCount, offset = (program.argumentBytes + size - 1) / size * size
         program.fields.append(Field(kind: kind, type: type, offset: offset, count: count, stride: stride, each: each))
         program.argumentBytes = offset + size * count
-        return count == 1 ? argument(type, at: offset) : add(argumentAddress(type, at: offset))
+        return offset
     }
     /// Where a field is. That of a handle is a pointer to bytes.
     func argumentAddress(_ type: ValueType, at offset: Int) -> Instruction { Instruction(.address, .pointer(to: type.form == .number ? type : ValueType(.uint8), in: .constant), arguments, y: Int32(offset)) }

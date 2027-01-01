@@ -23,6 +23,8 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
     case room, groupRoom
     /// The struct of all arguments, an input of the stage (`x`), a sampler that is known (`x`, `y`: its bits).
     case arguments, input, fixedSampler
+    /// The texture or sampler of field `x`, or number `a` of those that it has.
+    case handle
     // Textures. `a` is the texture; `x` and `y` say where the other operands are.
     case sample, readTexture, writeTexture, textureSize
     // Threads.
@@ -100,6 +102,8 @@ public struct Field: Equatable, Sendable {
     public var count: Int, stride: Int
     /// How many values each thread writes at its own place; 0 if it writes anywhere.
     public var each: Int
+    /// Whether it is a texture or a sampler, which a program only knows by a number.
+    public var isHandle: Bool { kind == .texture || kind == .sampler }
     public init(kind: Kind, type: ValueType, offset: Int, count: Int = 1, stride: Int = 0, each: Int = 0) { (self.kind, self.type, self.offset, self.count, self.stride, self.each) = (kind, type, offset, count, stride, each) }
 }
 

@@ -18,8 +18,8 @@ struct Machine {
     static let shared = Machine()
     init() { device = MTLCreateSystemDefaultDevice()!; queue = device.makeCommandQueue()! }
 
-    func function(_ s: Shader) throws -> any MTLFunction {
-        let bytes = AIR.library([s.program])
+    func function(_ s: Shader, bindsTextures: Bool = false) throws -> any MTLFunction {
+        let bytes = AIR.library([s.program], bindsTextures: bindsTextures)
         let library = try device.makeLibrary(data: bytes.withUnsafeBytes { unsafe DispatchData(bytes: $0) })
         return try #require(library.makeFunction(name: s.program.name))
     }

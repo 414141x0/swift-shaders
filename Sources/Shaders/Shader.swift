@@ -54,17 +54,16 @@ extension ShaderInputs {
     public func shares<V: StoredValue>(_ type: V.Type) -> Shares<V.Host> { Shares(memory: buffer(.writes, V.shaderType, V.shaderType.byteCount)) }
     public func shares<T: BitwiseCopyable>(of type: T.Type) -> Shares<T> { Shares(memory: buffer(.writes, ValueType(.uint8), MemoryLayout<T>.stride)) }
     public func value<V: ShaderValue>(_ type: V.Type = V.self) -> V { V(node: Recording.node(V.shaderType) { $0.field(.value, V.shaderType) }) }
-    public func texture<T: HostNumber>(of type: T.Type = Float16.self) -> Texture<T> { Texture(handles(.texture(.flat, of: T.shaderType.scalar, .sample), 1)) }
-    public func canvas<T: HostNumber>(of type: T.Type = Float16.self) -> Canvas<T> { Canvas(handles(.texture(.flat, of: T.shaderType.scalar, .write), 1)) }
+    public func texture<T: HostNumber>(of type: T.Type = Float16.self) -> Texture<T> { Texture(Recording.add(.handle, .texture(.flat, of: T.shaderType.scalar, .sample), x: handles(.texture(.flat, of: T.shaderType.scalar, .sample)))) }
+    public func canvas<T: HostNumber>(of type: T.Type = Float16.self) -> Canvas<T> { Canvas(Recording.add(.handle, .texture(.flat, of: T.shaderType.scalar, .write), x: handles(.texture(.flat, of: T.shaderType.scalar, .write)))) }
     public func textures<T: HostNumber>(of type: T.Type = Float16.self, count: Int) -> Textures<T> {
-        Textures(memory: Memory(pointer: handles(.texture(.flat, of: T.shaderType.scalar, .sample), count), count: uint(count), stride: 8))
+        Textures(source: .field(handles(.texture(.flat, of: T.shaderType.scalar, .sample), count)), count: uint(count))
     }
     /// Textures whose handles are in a buffer.
-    public func textures<T: HostNumber>(of type: T.Type = Float16.self) -> Textures<T> { Textures(memory: buffer(.reads, ValueType(.uint64), 8)) }
-    public func sampler() -> Sampler { Sampler(Recording.node(.sampler) { $0.field(.sampler, .sampler) }) }
+    public func textures<T: HostNumber>(of type: T.Type = Float16.self) -> Textures<T> { let m = buffer(.reads, ValueType(.uint64), 8); return Textures(source: .memory(m), count: m.count) }
+    public func sampler() -> Sampler { Sampler(Recording.add(.handle, .sampler, x: Recording.with { $0.handles(.sampler, .sampler, count: 1) })) }
 
-    /// One texture, or where several are.
-    private func handles(_ type: ValueType, _ count: Int) -> Node { Recording.node(count == 1 ? type : .pointer(to: ValueType(.uint8), in: .constant)) { $0.field(.texture, type, count: count) } }
+    private func handles(_ type: ValueType, _ count: Int = 1) -> Int { precondition(count > 0, "there has to be a texture"); return Recording.with { $0.handles(.texture, type, count: count) } }
     fileprivate func buffer(_ kind: Field.Kind, _ type: ValueType, _ stride: Int, each: Int = 0) -> Memory {
         let t = ValueType.pointer(to: type, in: .device)
         let p = Recording.node(t) { $0.field(kind, t, stride: stride, each: each) }
