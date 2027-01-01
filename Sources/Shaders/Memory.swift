@@ -38,6 +38,12 @@ extension Value where T == UInt32 {
             If(Atomic<UInt32>(pointer: p).exchange(1) == 0) { for (n, x) in [uint(number), i, total].enumerated() { Recording.add(.store, .nothing, word(n + 1), x.node) } }
         }
     }
+    /// The same with values of another size.
+    func bound(stride n: Int) -> Memory {
+        if n == stride { return self }
+        let all = count * uint(stride) / uint(n)
+        return start.map { Memory(pointer: Recording.add(.address, pointer.type, pointer, $0.node, x: stride), count: all, stride: n) } ?? Memory(pointer: pointer, count: all, stride: n, number: number)
+    }
     /// What is behind `i`, as if nothing were before it.
     func from(_ i: uint) -> Memory { var m = self; m.start = start.map { $0 + i } ?? i; m.count = select(i < count, count - i, 0); return m }
 }
@@ -100,6 +106,21 @@ extension Shares where T: HostInteger {
 /// Where a thread is, as a place that no other thread has.
 public struct Own: Sendable { let index: uint, position: uint2 }
 
+extension Reads {
+    /// The same memory as values of another type. What is left over at the end is left out.
+    public func bound<U>(to type: U.Type) -> Reads<U> { Reads<U>(memory: memory.bound(stride: MemoryLayout<U>.stride)) }
+}
+
+// MARK: Arrays in memory
+
+/// Where an array is, as a value that can itself be in an array or in a struct. So shaders find their way from one to the next, without being told about all of them.
+///
+/// The host makes it of an array that it has. One that is all zeros has nothing in it.
+@frozen public struct StoredArray<T>: BitwiseCopyable, Sendable {
+    public let address: UInt64, count: UInt32
+    public init(address: UInt64, count: UInt32) { self.address = address; self.count = count }
+}
+
 // MARK: Structs
 
 /// A struct of the host, as it lies in memory there. Its fields are read by their names.
@@ -110,6 +131,12 @@ public struct Own: Sendable { let index: uint, position: uint2 }
     @usableFromInline func part<U>(at n: Int?) -> Element<U> { Element<U>(memory: memory, index: index, offset: offset + (n ?? 0)) }
     public subscript<U: HostValue>(dynamicMember field: KeyPath<T, U>) -> U.Shader { @_transparent get { value(U.self, at: MemoryLayout<T>.offset(of: field)) } }
     @_disfavoredOverload public subscript<U>(dynamicMember field: KeyPath<T, U>) -> Element<U> { @_transparent get { part(at: MemoryLayout<T>.offset(of: field)) } }
+    public subscript<U>(dynamicMember field: KeyPath<T, StoredArray<U>>) -> Reads<U> { @_transparent get { array(at: MemoryLayout<T>.offset(of: field)) } }
+    @usableFromInline func array<U>(at n: Int?) -> Reads<U> {
+        let start = offset + (n ?? 0), stride = MemoryLayout<U>.stride, type = ValueType.pointer(to: ValueType(.uint8), in: .device)
+        let pointer = Recording.add(.load, type, memory.address(index, ValueType(.uint64), offset: start)), count: uint = loaded(memory.address(index, .uint, offset: start + 8))
+        return Reads<U>(memory: Memory(pointer: pointer, count: count, stride: stride))
+    }
 }
 @dynamicMemberLookup public struct MutableElement<T>: Sendable {
     let memory: Memory, index: uint

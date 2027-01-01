@@ -18,6 +18,9 @@ import ShaderIR
 }
 
 public func If(_ condition: bool, _ yes: () -> Void, `else` no: () -> Void = {}) {
+    if condition.node.isKnown { If(condition.node.bits.x != 0, yes, else: no) } else { branch(condition, yes, no) }
+}
+private func branch(_ condition: bool, _ yes: () -> Void, _ no: () -> Void = {}) {
     let c = Recording.ref(condition.node)
     var choice = Recording.with { $0.beginChoice(c) }
     yes()
@@ -28,6 +31,7 @@ public func If(_ condition: bool, _ yes: () -> Void, `else` no: () -> Void = {})
 
 /// Chooses between two values, of which only one is worked out. `select` works out both, which is quicker for simple ones.
 public func If<V: ShaderValue>(_ condition: bool, _ yes: () -> V, `else` no: () -> V) -> V {
+    if condition.node.isKnown { return condition.node.bits.x != 0 ? yes() : no() }
     @Local var result = V(node: Node(known: V.shaderType, .zero))
     If(condition) { result = yes() } else: { result = no() }
     return result
@@ -44,7 +48,7 @@ public func While(_ condition: @autoclosure () -> bool, _ body: () -> Void) { re
 
 private func repeated(while condition: () -> bool, _ body: () -> Void, next: () -> Void) {
     let loop = Recording.with { $0.beginLoop() }
-    If(!condition()) { Break() }
+    branch(!condition(), { Break() })
     body()
     Recording.with { $0.nextRound() }
     next()

@@ -100,6 +100,16 @@ private func write(_ all: [Piece], _ v: [Local<uint>], _ leave: Leave) {
         #expect(power(3).blockCount == 1)
         #expect(power(9).instructions.count { $0.op == .multiply } == power(1).instructions.count { $0.op == .multiply } + 8)
     }
+    /// A function that is given numbers of the host is written down for exactly these.
+    @Test func conditionsThatAreKnown() {
+        @Sendable func f(_ x: float, _ kind: uint, _ k: float) -> float { Function { give in If(kind == 1) { give(x * k) }; If(k > 2 && x > 1) { give(0) }; give(select(k == 1, x, sqrt(x))) } }
+        func program(_ kind: UInt32?, _ k: Float?) -> Program {
+            Shader.kernel("f") { p in let x = p.reads(float.self), y = p.writes(float.self), a = p.value(uint.self), b = p.value(float.self); y[p.own] = f(x[p.index], kind.map { uint($0) } ?? a, k.map { float($0) } ?? b) }.program
+        }
+        #expect(program(2, 1).blockCount < program(nil, nil).blockCount && !program(2, 1).instructions.contains { $0.op == .select })
+        let products = [0, 1].map { kind in program(kind, 1).instructions.count { $0.op == .multiply } }
+        #expect(products[1] == products[0] + 1)
+    }
     /// What was worked out in a branch can't be used behind it, unless a variable has taken it out of there.
     @Test func nothingLeavesItsBlock() async {
         await #expect(processExitsWith: .failure) {

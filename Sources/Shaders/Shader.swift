@@ -108,6 +108,23 @@ extension ShaderInputs {
     fileprivate func input<V: ShaderValue>(_ i: Input) -> V { V(node: Recording.node(V.shaderType) { $0.input(i, V.shaderType) }) }
 }
 
+/// What can be asked for without saying more than its type: the next of the arguments.
+public protocol ShaderArgument: Sendable { init(from inputs: some ShaderInputs) }
+extension Value: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.value() } }
+extension Vector: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.value() } }
+extension Reads: ShaderArgument { public init(from inputs: some ShaderInputs) { self.init(memory: inputs.buffer(.reads, ValueType(.uint8), MemoryLayout<T>.stride)) } }
+extension Shares: ShaderArgument { public init(from inputs: some ShaderInputs) { self.init(memory: inputs.buffer(.writes, ValueType(.uint8), MemoryLayout<T>.stride)) } }
+extension Writes: ShaderArgument { public init(from inputs: some ShaderInputs) { self.init(memory: inputs.buffer(.writes, ValueType(.uint8), MemoryLayout<T>.stride, each: 1), each: 1) } }
+extension Texture: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.texture(of: T.self) } }
+extension TextureLayers: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.textureLayers(of: T.self) } }
+extension TextureCube: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.textureCube(of: T.self) } }
+extension TextureVolume: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.textureVolume(of: T.self) } }
+extension TextureDepth: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.textureDepth() } }
+extension Canvas: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.canvas(of: T.self) } }
+extension CanvasLayers: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.canvasLayers(of: T.self) } }
+extension CanvasVolume: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.canvasVolume(of: T.self) } }
+extension Sampler: ShaderArgument { public init(from inputs: some ShaderInputs) { self = inputs.sampler() } }
+
 /// What shaders get that run in groups of threads.
 public protocol GroupInputs: ShaderInputs {}
 extension GroupInputs {

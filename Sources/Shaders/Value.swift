@@ -71,11 +71,16 @@ public typealias uint2 = Vector<SIMD2<UInt32>>
 public typealias short2 = Vector<SIMD2<Int16>>
 public typealias ushort2 = Vector<SIMD2<UInt16>>
 public typealias uchar2 = Vector<SIMD2<UInt8>>
+public typealias char2 = Vector<SIMD2<Int8>>
 public typealias bool3 = Flags<Lanes3>
 public typealias float3 = Vector<SIMD3<Float>>
 public typealias half3 = Vector<SIMD3<Float16>>
 public typealias int3 = Vector<SIMD3<Int32>>
 public typealias uint3 = Vector<SIMD3<UInt32>>
+public typealias short3 = Vector<SIMD3<Int16>>
+public typealias ushort3 = Vector<SIMD3<UInt16>>
+public typealias char3 = Vector<SIMD3<Int8>>
+public typealias uchar3 = Vector<SIMD3<UInt8>>
 public typealias bool4 = Flags<Lanes4>
 public typealias float4 = Vector<SIMD4<Float>>
 public typealias half4 = Vector<SIMD4<Float16>>
@@ -83,6 +88,7 @@ public typealias int4 = Vector<SIMD4<Int32>>
 public typealias uint4 = Vector<SIMD4<UInt32>>
 public typealias short4 = Vector<SIMD4<Int16>>
 public typealias ushort4 = Vector<SIMD4<UInt16>>
+public typealias char4 = Vector<SIMD4<Int8>>
 public typealias uchar4 = Vector<SIMD4<UInt8>>
 
 // MARK: What they are in Swift

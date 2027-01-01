@@ -1,5 +1,5 @@
 // ShaderDialectPlugin/Plugin.swift
-// The program that the compiler asks about `@OnGPU`. It runs on the machine that compiles, and is no part of an app.
+// The program that the compiler asks about `@OnGPU`, `@Kernel` and `@Drawing`. It runs on the machine that compiles, and is no part of an app.
 //
 // The compiler writes a request to its input, and it writes an answer to its output: eight bytes with the length, and then JSON. That is all there is to it, so nobody needs the
 // whole of swift-syntax, which takes longer to compile than everything else together.
@@ -23,9 +23,20 @@ import Foundation
 
     private static func answer(to r: Request) -> Answer {
         if r.getCapability != nil { return Answer(getCapabilityResult: .init()) }
-        guard let function = r.expandAttachedMacro?.declSyntax else { return Answer(expandMacroResult: .init(diagnostics: [.init(message: "@OnGPU belongs in front of a function", position: .init(fileName: "", offset: 0))])) }
-        do throws(Mistake) { return Answer(expandMacroResult: .init(expandedSource: try Rewriter.body(of: function.source))) } catch {
-            return Answer(expandMacroResult: .init(diagnostics: [.init(message: error.message, position: .init(fileName: function.location.fileName, offset: function.location.offset + error.place))]))
+        guard let e = r.expandAttachedMacro else { return Answer(expandMacroResult: .init(diagnostics: [.init(message: "this belongs in front of a declaration", position: .init(fileName: "", offset: 0))])) }
+        let all = e.declSyntax.source, place = e.declSyntax.location
+        do throws(Mistake) { return Answer(expandMacroResult: .init(expandedSource: try text(of: e, all))) } catch {
+            // It is the same mistake in each role, and one message is enough.
+            return Answer(expandMacroResult: .init(diagnostics: e.macroRole == "extension" ? [] : [.init(message: error.message, position: .init(fileName: place.fileName, offset: place.offset + error.place))]))
+        }
+    }
+    private static func text(of e: Request.Expansion, _ all: String) throws(Mistake) -> String {
+        switch (e.macro.typeName, e.macroRole) {
+        case ("Kernel", "member"): try Interface.kernel(all, attribute: e.attributeSyntax.source)
+        case ("Drawing", "member"): try Interface.drawing(all)
+        case ("Kernel", _): "extension \(e.extendedTypeSyntax?.source ?? ""): GPUShaderOfKernel {}"
+        case ("Drawing", _): "extension \(e.extendedTypeSyntax?.source ?? ""): GPUShadersOfDrawing {}"
+        default: try Rewriter.body(of: all)
         }
     }
 
@@ -33,7 +44,8 @@ import Foundation
     struct Request: Decodable {
         struct Capability: Decodable {}
         struct Syntax: Decodable { struct Location: Decodable { var fileName: String, offset: Int }; var source: String, location: Location }
-        struct Expansion: Decodable { var declSyntax: Syntax }
+        struct Macro: Decodable { var typeName: String }
+        struct Expansion: Decodable { var macro: Macro, macroRole: String, attributeSyntax: Syntax, declSyntax: Syntax, extendedTypeSyntax: Syntax? }
         var getCapability: Capability?, expandAttachedMacro: Expansion?
     }
     struct Answer: Encodable {

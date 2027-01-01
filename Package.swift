@@ -11,6 +11,7 @@ let package = Package(
     products: [
         .library(name: "Shaders", targets: ["Shaders"]),
         .library(name: "ShaderDialect", targets: ["ShaderDialect"]),
+        .library(name: "ShaderShapes", targets: ["ShaderShapes"]),
         .library(name: "ShaderIR", targets: ["ShaderIR"]),
         .library(name: "AIR", targets: ["AIR"]),
     ],
@@ -21,6 +22,7 @@ let package = Package(
         .target(name: "Shaders", dependencies: ["ShaderIR", .product(name: "Sync", package: "swift-sync")], swiftSettings: settings),
         .macro(name: "ShaderDialectPlugin", swiftSettings: settings),
         .target(name: "ShaderDialect", dependencies: ["ShaderDialectPlugin", "Shaders"], swiftSettings: settings),
-        .testTarget(name: "ShaderTests", dependencies: ["Shaders", "ShaderDialect", "AIR"], swiftSettings: settings),
+        .target(name: "ShaderShapes", dependencies: ["Shaders", "ShaderDialect"], swiftSettings: settings),
+        .testTarget(name: "ShaderTests", dependencies: ["Shaders", "ShaderDialect", "ShaderShapes", "AIR"], swiftSettings: settings),
     ]
 )

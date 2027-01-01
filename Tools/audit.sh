@@ -12,7 +12,10 @@ flags=(-O -wmo -package-name swift_shaders -parse-as-library -swift-version 6 -e
        -enable-experimental-feature RawLayout -enable-experimental-feature StaticExclusiveOnly -enable-experimental-feature Extern -enable-experimental-feature BuiltinModule
        -strict-memory-safety -I $out -Xcc -fmodule-map-file=$sync/CSync/include/module.modulemap)
 failed=0
-for m in Sync ShaderIR AIR Shaders; do
+# The program that writes the macros down runs on this machine, and is no part of an app.
+$swiftc -O -swift-version 6 -parse-as-library -module-name ShaderDialectPlugin -o $out/plugin $root/Sources/ShaderDialectPlugin/*.swift
+flags+=(-load-plugin-executable $out/plugin#ShaderDialectPlugin)
+for m in Sync ShaderIR AIR Shaders ShaderDialect ShaderShapes; do
     if [[ $m = Sync ]] { folder=$sync/Sync; more=() } else { folder=$root/Sources/$m; more=(-warnings-as-errors) }
     if $swiftc $flags $more -module-name $m -emit-module -emit-module-path $out/$m.swiftmodule -emit-object -o $out/$m.o $folder/**/*.swift 2> $out/log; then
         print "$m: ok ($(stat -f %z $out/$m.o) bytes)"

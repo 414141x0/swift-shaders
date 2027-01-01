@@ -61,7 +61,8 @@ enum Recording {
         }
     }
     @discardableResult static func add(_ op: Op, _ type: ValueType, _ a: Node = .none, _ b: Node = .none, _ c: Node = .none, x: Int = 0, y: Int = 0, function: Function = .sin) -> Node {
-        state.withLock { s in
+        if let known = folded(op, type, a, b, c) { return known }
+        return state.withLock { s in
             guard s.recorder != nil else { preconditionFailure("values of a shader can only be used while the shader is written down") }
             let (i, j, k) = (ref(a, &s), ref(b, &s), ref(c, &s))
             return Node(s.recorder!.add(Instruction(op, type, i, j, k, x: Int32(truncatingIfNeeded: x), y: Int32(truncatingIfNeeded: y), function: function)), type, s.serial)

@@ -87,6 +87,8 @@ extension bool {
     public static func != (a: bool, b: bool) -> bool { bool(.xor, a.node, b.node) }
 }
 
+/// The same for what is known while the shader is written down: only one of both is there. It is for `a ? b : c` in functions with `@OnGPU`.
+public func select<T>(_ condition: Bool, _ yes: @autoclosure () -> T, _ no: @autoclosure () -> T) -> T { condition ? yes() : no() }
 /// `yes` where the condition is so, else `no`. Both are computed.
 public func select<V: ShaderValue>(_ condition: bool, _ yes: V, _ no: V) -> V { V(.select, yes.node, no.node, condition.node) }
 public func select<V: VectorValue>(_ condition: V.Truth, _ yes: V, _ no: V) -> V { V(.select, yes.node, no.node, condition.node) }
