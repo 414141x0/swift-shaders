@@ -27,8 +27,9 @@ public struct Sampler: Sendable {
 struct Handle: Sendable {
     let node: Node
     init(_ n: Node) { node = n }
-    func sample<V: ShaderValue>(_ s: Sampler, _ place: Node, layer: uint = 0, level: float?, third: Node? = nil) -> V {
-        V(node: Recording.add(.sample, V.shaderType, node, uint(level == nil ? 0 : 1).node, many: [s.node(), place, third ?? layer.node, (level ?? 0).node]))
+    func sample<V: ShaderValue>(_ s: Sampler, _ place: Node, layer: uint = 0, level: float?, against: Node = .none) -> V { look(level == nil ? .fitting : .level, s, place, layer: layer, [(level ?? 0).node], against: against) }
+    func look<V: ShaderValue>(_ look: Look, _ s: Sampler, _ place: Node, layer: uint = 0, _ more: [Node], against: Node = .none) -> V {
+        V(node: Recording.add(.sample, V.shaderType, node, uint(look.rawValue).node, against, many: [s.node(), place, layer.node] + more))
     }
     func read<V: ShaderValue>(_ pixel: Node, layer: uint = 0, level: uint) -> V { V(node: Recording.add(.readTexture, V.shaderType, node, many: [pixel, layer.node, level.node])) }
     func write<V: ShaderValue>(_ pixel: Node, layer: uint = 0, _ colour: V) { Recording.add(.writeTexture, .nothing, node, many: [pixel, layer.node, colour.node]) }
@@ -46,6 +47,12 @@ public struct Texture<T: HostNumber>: Sendable {
     /// The colour at a place between pixels. Without a level, the GPU takes the one that fits, which only works for pixels; elsewhere it is the largest.
     public func sample(_ place: float2, _ s: Sampler = Sampler(), level: float? = nil) -> Color { handle.sample(s, place.node, level: level) }
     /// The colour of one pixel. Beyond the edge it is zero.
+    /// The level that fits, and `bias` more.
+    public func sample(_ place: float2, _ s: Sampler = Sampler(), bias: float) -> Color { handle.look(.bias, s, place.node, [bias.node]) }
+    /// Says how far it is to the next pixels, for which the level has to fit. Kernels have no such pixels, and where only some of them come nobody knows.
+    public func sample(_ place: float2, _ s: Sampler = Sampler(), dx: float2, dy: float2) -> Color { handle.look(.steps, s, place.node, [dx.node, dy.node]) }
+    /// One lane of each of the four pixels around a place: that below on the left, below on the right, above on the right, and above on the left.
+    public func gather(_ place: float2, _ s: Sampler = Sampler(), lane: Int = 0) -> Color { precondition(0..<4 ~= lane, "a colour has four lanes"); return handle.look(.gather, s, place.node, [uint(lane).node]) }
     public func read(_ pixel: uint2, level: uint = 0) -> Color { handle.read(pixel.node, level: level) }
     public subscript(pixel: uint2) -> Color { read(pixel) }
     public var size: uint2 { handle.size }
@@ -56,6 +63,9 @@ public struct Texture<T: HostNumber>: Sendable {
 public struct TextureLayers<T: HostNumber>: Sendable {
     let handle: Handle
     public func sample(_ place: float2, layer: uint, _ s: Sampler = Sampler(), level: float? = nil) -> Vector<SIMD4<T>> { handle.sample(s, place.node, layer: layer, level: level) }
+    public func sample(_ place: float2, layer: uint, _ s: Sampler = Sampler(), bias: float) -> Vector<SIMD4<T>> { handle.look(.bias, s, place.node, layer: layer, [bias.node]) }
+    public func sample(_ place: float2, layer: uint, _ s: Sampler = Sampler(), dx: float2, dy: float2) -> Vector<SIMD4<T>> { handle.look(.steps, s, place.node, layer: layer, [dx.node, dy.node]) }
+    public func gather(_ place: float2, layer: uint, _ s: Sampler = Sampler(), lane: Int = 0) -> Vector<SIMD4<T>> { precondition(0..<4 ~= lane, "a colour has four lanes"); return handle.look(.gather, s, place.node, layer: layer, [uint(lane).node]) }
     public func read(_ pixel: uint2, layer: uint, level: uint = 0) -> Vector<SIMD4<T>> { handle.read(pixel.node, layer: layer, level: level) }
     public var size: uint2 { handle.size }
     public var count: uint { handle.size(2) }
@@ -64,6 +74,8 @@ public struct TextureLayers<T: HostNumber>: Sendable {
 public struct TextureCube<T: HostNumber>: Sendable {
     let handle: Handle
     public func sample(_ direction: float3, _ s: Sampler = Sampler(), level: float? = nil) -> Vector<SIMD4<T>> { handle.sample(s, direction.node, level: level) }
+    public func sample(_ direction: float3, _ s: Sampler = Sampler(), bias: float) -> Vector<SIMD4<T>> { handle.look(.bias, s, direction.node, [bias.node]) }
+    public func sample(_ direction: float3, _ s: Sampler = Sampler(), dx: float3, dy: float3) -> Vector<SIMD4<T>> { handle.look(.steps, s, direction.node, [dx.node, dy.node]) }
     public func read(_ pixel: uint2, side: uint, level: uint = 0) -> Vector<SIMD4<T>> { handle.read(pixel.node, layer: side, level: level) }
     public var size: uint2 { handle.size }
 }
@@ -71,6 +83,8 @@ public struct TextureCube<T: HostNumber>: Sendable {
 public struct TextureVolume<T: HostNumber>: Sendable {
     let handle: Handle
     public func sample(_ place: float3, _ s: Sampler = Sampler(), level: float? = nil) -> Vector<SIMD4<T>> { handle.sample(s, place.node, level: level) }
+    public func sample(_ place: float3, _ s: Sampler = Sampler(), bias: float) -> Vector<SIMD4<T>> { handle.look(.bias, s, place.node, [bias.node]) }
+    public func sample(_ place: float3, _ s: Sampler = Sampler(), dx: float3, dy: float3) -> Vector<SIMD4<T>> { handle.look(.steps, s, place.node, [dx.node, dy.node]) }
     public func read(_ pixel: uint3, level: uint = 0) -> Vector<SIMD4<T>> { handle.read(pixel.node, level: level) }
     public var size: uint3 { uint3(handle.size, handle.size(2)) }
 }
@@ -78,7 +92,11 @@ public struct TextureVolume<T: HostNumber>: Sendable {
 public struct TextureDepth: Sendable {
     let handle: Handle
     /// How much of what is there compares with `depth` as the sampler says, which has to be one with a comparison: 0 is nothing, 1 is all.
-    public func compare(_ place: float2, with depth: float, _ s: Sampler, level: float? = nil) -> float { handle.sample(s, place.node, level: level, third: depth.node) }
+    public func compare(_ place: float2, with depth: float, _ s: Sampler, level: float? = nil) -> float { handle.sample(s, place.node, level: level, against: depth.node) }
+    /// The depth itself, and those of the four pixels around a place, or whether each of them counts.
+    public func sample(_ place: float2, _ s: Sampler = Sampler(), level: float? = nil) -> float { handle.sample(s, place.node, level: level) }
+    public func gather(_ place: float2, _ s: Sampler = Sampler()) -> float4 { handle.look(.gather, s, place.node, []) }
+    public func gather(_ place: float2, comparing depth: float, _ s: Sampler) -> float4 { handle.look(.gather, s, place.node, [], against: depth.node) }
 }
 
 /// A picture that is written to.

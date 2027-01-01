@@ -51,9 +51,9 @@ struct Machine {
         return (bytes, buffers, textures)
     }
 
-    /// What is in each buffer afterwards.
-    @discardableResult func run(_ s: Shader, threads: MTLSize, group: MTLSize? = nil, report: (any MTLBuffer)? = nil, _ given: [Argument]) throws -> [[UInt32]] {
-        let pipeline = try device.makeComputePipelineState(function: function(s))
+    /// What is in each buffer afterwards. `instead` is another program that gets the same arguments.
+    @discardableResult func run(_ s: Shader, threads: MTLSize, group: MTLSize? = nil, report: (any MTLBuffer)? = nil, instead: (any MTLFunction)? = nil, _ given: [Argument]) throws -> [[UInt32]] {
+        let pipeline = try device.makeComputePipelineState(function: instead ?? function(s))
         let (bytes, buffers, textures) = arguments(s.program, given)
         let commands = queue.makeCommandBuffer()!, encoder = commands.makeComputeCommandEncoder()!
         if let report { encoder.setBuffer(report, offset: 0, index: 1) }

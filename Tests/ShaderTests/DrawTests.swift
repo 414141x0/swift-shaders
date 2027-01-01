@@ -10,8 +10,8 @@ private struct Corner: Varyings {
 }
 
 extension Machine {
-    /// Draws a strip of four corners into a texture of 8 × 8 pixels.
-    func draw(_ vertex: Shader, _ fragment: Shader, instances: Int = 1, bindsTextures: Bool = false, _ given: [Argument] = []) throws -> [UInt8] {
+    /// Draws into a texture of 8 × 8 pixels.
+    func draw(_ vertex: Shader, _ fragment: Shader, instances: Int = 1, as type: MTLPrimitiveType = .triangleStrip, count: Int = 4, bindsTextures: Bool = false, _ given: [Argument] = []) throws -> [UInt8] {
         let d = MTLRenderPipelineDescriptor()
         d.vertexFunction = try function(vertex); d.fragmentFunction = try function(fragment, bindsTextures: bindsTextures); d.colorAttachments[0].pixelFormat = .rgba8Unorm
         let pipeline = try device.makeRenderPipelineState(descriptor: d), target = texture(.rgba8Unorm, 8, 8, [.renderTarget, .shaderRead])
@@ -24,7 +24,7 @@ extension Machine {
         if !bytes.isEmpty { unsafe encoder.setFragmentBytes(bytes, length: bytes.count, index: 0) }
         for b in buffers { encoder.useResource(b, usage: .read, stages: .fragment) }
         for (i, t) in textures.enumerated() { if bindsTextures { encoder.setFragmentTexture(t, index: i) } else { encoder.useResource(t, usage: .read, stages: .fragment) } }
-        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: instances)
+        encoder.drawPrimitives(type: type, vertexStart: 0, vertexCount: count, instanceCount: instances)
         encoder.endEncoding(); commands.commit(); commands.waitUntilCompleted()
         try #require(commands.error == nil)
         return pixels(target, size: 4)

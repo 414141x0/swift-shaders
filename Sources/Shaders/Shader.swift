@@ -26,8 +26,8 @@ public struct Shader: Sendable {
     /// Where a corner of a triangle is, and what the pixels get to know from it.
     public static func vertex<V: Varyings>(_ name: String, _ body: @escaping @Sendable (VertexInputs) -> (float4, V)) -> Shader {
         Shader(name, .vertex, false) {
-            let (position, v) = body(VertexInputs())
-            return [(.position, position.node)] + v.written().enumerated().map { (.varying($0), $1) }
+            let (position, v) = body(VertexInputs()), (values, size) = v.written()
+            return [(.position, position.node)] + (size.map { [(.pointSize, $0)] } ?? []) + values.enumerated().map { (.varying($0), $1) }
         }
     }
     /// The colour of a pixel, or several for as many textures: `Targets`.
@@ -161,6 +161,10 @@ public struct FragmentInputs: ShaderInputs {
     /// Where the middle of the pixel is, how deep it is, and 1 / w.
     public var position: float4 { input(.position) }
     public var isFront: bool { input(.frontFacing) }
+    /// Where the pixel is in the point that is drawn, from 0 to 1.
+    public var placeInPoint: float2 { input(.pointCoordinate) }
+    /// Which sample of the pixel it is. A shader that asks runs for each of them.
+    public var sampleIndex: uint { input(.sampleIndex) }
     /// What is painted there already, read from the tile.
     public func painted<V: NumberValue>(_ type: V.Type = half4.self, target: Int = 0) -> V { input(.target(target)) }
     /// Paints nothing at this pixel.
@@ -198,7 +202,7 @@ public protocol Varyings: Sendable {
 }
 public struct VaryingVisitor {
     fileprivate let isReading: Bool, isOfTriangle: Bool
-    fileprivate var number = 0, written: [Node] = []
+    fileprivate var number = 0, written: [Node] = [], size: Node?
 
     private mutating func next<V: ShaderValue>(_ x: inout V, _ blend: Blend) {
         if isReading { let n = number, isOfTriangle = isOfTriangle; x = V(node: Recording.node(V.shaderType) { $0.input(isOfTriangle ? .ofTriangle(n) : .varying(n, blend), V.shaderType) }) } else { written.append(x.node) }
@@ -210,6 +214,8 @@ public struct VaryingVisitor {
     public mutating func straight<V: FractionValue>(_ x: inout V) { next(&x, .straight) }
     /// That of the first corner, for the whole triangle.
     public mutating func flat<V: NumberValue>(_ x: inout V) { next(&x, .flat) }
+    /// How many pixels wide a point is, if points are drawn. Pixels don't get to know it: for them it is what it is at first.
+    public mutating func pointSize(_ x: inout float) { if !isReading { size = x.node } }
 }
 extension Varyings {
     /// What it is for the pixel that the shader is at.
@@ -218,10 +224,10 @@ extension Varyings {
         v.visit(&visitor)
         return v
     }
-    /// Its values, one after the other.
-    func written() -> [Node] {
+    /// Its values, one after the other, and the size of a point.
+    func written() -> (values: [Node], pointSize: Node?) {
         var visitor = VaryingVisitor(isReading: false, isOfTriangle: false), v = self
         v.visit(&visitor)
-        return visitor.written
+        return (visitor.written, visitor.size)
     }
 }

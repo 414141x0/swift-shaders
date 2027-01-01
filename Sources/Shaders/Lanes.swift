@@ -107,7 +107,10 @@ extension Vector {
     public init<S>(_ x: Value<S>, _ y: Value<S>) where T == SIMD2<S> { self.init(lanes: [x, y]) }
     public init<S>(_ x: Value<S>, _ y: Value<S>, _ z: Value<S>) where T == SIMD3<S> { self.init(lanes: [x, y, z]) }
     public init<S>(_ xy: Vector<SIMD2<S>>, _ z: Value<S>) where T == SIMD3<S> { self.init(lanes: [xy.x, xy.y, z]) }
+    public init<S>(_ x: Value<S>, _ yz: Vector<SIMD2<S>>) where T == SIMD3<S> { self.init(lanes: [x, yz.x, yz.y]) }
     public init<S>(_ x: Value<S>, _ y: Value<S>, _ z: Value<S>, _ w: Value<S>) where T == SIMD4<S> { self.init(lanes: [x, y, z, w]) }
+    public init<S>(_ x: Value<S>, _ yz: Vector<SIMD2<S>>, _ w: Value<S>) where T == SIMD4<S> { self.init(lanes: [x, yz.x, yz.y, w]) }
+    public init<S>(_ x: Value<S>, _ yzw: Vector<SIMD3<S>>) where T == SIMD4<S> { self.init(lanes: [x, yzw.x, yzw.y, yzw.z]) }
     public init<S>(_ xy: Vector<SIMD2<S>>, _ zw: Vector<SIMD2<S>>) where T == SIMD4<S> { self.init(0x9810, of: xy.node, zw.node) }
     public init<S>(_ xy: Vector<SIMD2<S>>, _ z: Value<S>, _ w: Value<S>) where T == SIMD4<S> { self.init(lanes: [xy.x, xy.y, z, w]) }
     public init<S>(_ xyz: Vector<SIMD3<S>>, _ w: Value<S>) where T == SIMD4<S> { self.init(0x2210, of: xyz.node); self[3] = w }

@@ -68,11 +68,11 @@ enum Recording {
             return Node(s.recorder!.add(Instruction(op, type, i, j, k, x: Int32(truncatingIfNeeded: x), y: Int32(truncatingIfNeeded: y), function: function)), type, s.serial)
         }
     }
-    @discardableResult static func add(_ op: Op, _ type: ValueType, _ a: Node, _ b: Node = .none, many: [Node]) -> Node {
+    @discardableResult static func add(_ op: Op, _ type: ValueType, _ a: Node, _ b: Node = .none, _ c: Node = .none, many: [Node]) -> Node {
         state.withLock { s in
             guard s.recorder != nil else { preconditionFailure("values of a shader can only be used while the shader is written down") }
-            let (i, j) = (ref(a, &s), ref(b, &s)), rest = many.map { ref($0, &s) }
-            return Node(s.recorder!.add(op, type, i, j, many: rest), type, s.serial)
+            let (i, j, k) = (ref(a, &s), ref(b, &s), ref(c, &s)), rest = many.map { ref($0, &s) }
+            return Node(s.recorder!.add(op, type, i, j, k, many: rest), type, s.serial)
         }
     }
 }

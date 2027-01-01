@@ -33,7 +33,7 @@ public struct Mesh<Corner: Varyings, Triangle: Varyings>: Sendable {
     private let corners: uint, triangles: uint, indices: uint
     init(corners: Int, triangles: Int) {
         precondition(1...256 ~= corners && 1...512 ~= triangles, "a group makes up to 256 corners and 512 triangles")
-        let c = Corner().written().map { $0.type }, t = Triangle().written().map { $0.type }
+        let c = Corner().written().values.map { $0.type }, t = Triangle().written().values.map { $0.type }
         Recording.with { $0.program.mesh = Program.Mesh(corners: corners, triangles: triangles, cornerData: c, triangleData: t) }
         self.corners = uint(corners); self.triangles = uint(triangles); indices = uint(3 * triangles)
     }
@@ -44,12 +44,12 @@ public struct Mesh<Corner: Varyings, Triangle: Varyings>: Sendable {
     public func setCorner(_ i: uint, at place: float4, _ corner: Corner = Corner()) {
         let i = i.upTo(corners - 1)
         set(.position, i, place.node)
-        for (n, x) in corner.written().enumerated() { set(.cornerData, i, x, n) }
+        for (n, x) in corner.written().values.enumerated() { set(.cornerData, i, x, n) }
     }
     /// Which corner is the `i`th: each triangle has three, one after the other.
     public func setIndex(_ i: uint, _ corner: uint) { set(.index, i.upTo(indices - 1), uchar(corner.upTo(corners - 1)).node) }
     public func setTriangle(_ i: uint, _ triangle: Triangle) {
         let i = i.upTo(triangles - 1)
-        for (n, x) in triangle.written().enumerated() { set(.triangleData, i, x, n) }
+        for (n, x) in triangle.written().values.enumerated() { set(.triangleData, i, x, n) }
     }
 }

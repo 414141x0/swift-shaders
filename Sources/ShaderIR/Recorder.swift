@@ -60,10 +60,10 @@ public struct Recorder: Sendable {
         program.instructions.append(i)
         return Ref(instruction: program.instructions.count - 1)
     }
-    @discardableResult public mutating func add(_ op: Op, _ type: ValueType, _ a: Ref = .none, _ b: Ref = .none, many: [Ref], function: Function = .sin) -> Ref {
+    @discardableResult public mutating func add(_ op: Op, _ type: ValueType, _ a: Ref = .none, _ b: Ref = .none, _ c: Ref = .none, many: [Ref], function: Function = .sin) -> Ref {
         guard isReachable else { return constant(Constant(type, .zero)) }
         program.operands.append(contentsOf: many)
-        return add(Instruction(op, type, a, b, x: Int32(program.operands.count - many.count), y: Int32(many.count), function: function))
+        return add(Instruction(op, type, a, b, c, x: Int32(program.operands.count - many.count), y: Int32(many.count), function: function))
     }
     /// The bits of `r`, if they are known.
     public func type(_ r: Ref) -> ValueType { program.type(of: r) }

@@ -25,7 +25,7 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
     case arguments, input, fixedSampler
     /// The texture or sampler of field `x`, or number `a` of those that it has.
     case handle
-    // Textures. `a` is the texture; `x` and `y` say where the other operands are.
+    // Textures. `a` is the texture; `x` and `y` say where the other operands are. `b` of `sample` is a `Look`, and `c` what a depth is compared with.
     case sample, readTexture, writeTexture, textureSize
     // Meshes. Says `b` of corner or triangle `a`; `x` is a `MeshPart`, `y` which of its values. The other one is a pointer to what is handed on.
     case setMesh, payload
@@ -61,6 +61,9 @@ public enum Function: UInt8, BitwiseCopyable, Sendable {
     @inlinable public var isOfMany: Bool { rawValue >= Function.dfdx.rawValue }
     @inlinable public var hasEffect: Bool { self == .matrixStore }
 }
+
+/// How a texture is looked at: which of its levels fits, a certain one, so many more than fits, the one that fits such steps, or four pixels at once.
+public enum Look: UInt32, BitwiseCopyable, Sendable { case fitting, level, bias, steps, gather }
 
 public enum MeshPart: Int32, BitwiseCopyable, Sendable { case position, cornerData, index, triangleData, triangleCount, gridSize }
 

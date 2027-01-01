@@ -301,19 +301,28 @@ struct Lowering {
             if shape == .cube { types.append(u); values.append(value(operand(1), &m)) } else { types.append(m.type(offset)); values.append(m.zero(offset)) }
             return field(call(m.declared(k, .reads, pair, types + [u, u]) { "air.read_" + what }, values + [value(operand(2), &m), access]), 0)
         }
-        // The sampler, the place, the layer, the level, and in `b` whether there is a level.
-        let float = m.type(ValueType(.float)), flag = m.type(.bool), at = ValueType(.float, shape == .cube || shape == .volume ? 3 : 2), isLevel = program.constants[i.b.index].bits.x != 0
-        if shape == .depth {
-            // The layer is what the depth is compared with.
-            let f = m.declared(k, .samples, m.structure([float, m.type(ValueType(.int8))], packed: false), [handle, sampler, u, m.type(at), float, flag, m.type(offset), flag, float, float, u]) { "air.sample_compare_depth_2d.f32" }
-            let (s, p, d, l) = (value(operand(0), &m), value(operand(1), &m), value(operand(2), &m), value(operand(3), &m))
-            return field(call(f, [t, s, m.int(1), p, d, m.flag(true), m.zero(offset), m.flag(isLevel), l, m.zero(ValueType(.float)), access]), 0)
+        // The sampler, the place, the layer, and then what the look takes: a level, a bias, two steps or the number of a lane.
+        let float = m.type(.init(.float)), zero = m.zero(.init(.float)), flag = m.type(.bool), at = m.type(ValueType(.float, shape == .cube || shape == .volume ? 3 : 2))
+        let look = Look(rawValue: program.constants[i.b.index].bits.x) ?? .fitting, compares = i.c != .none, isDepth = shape == .depth, isOne = isDepth && (compares || look != .gather)
+        var types = [handle, sampler], values = [t, value(operand(0), &m)]
+        func add(_ t: [Int], _ v: [Value]) { types += t; values += v }
+        if isDepth { add([u], [m.int(1)]) }
+        add([at], [value(operand(1), &m)])
+        if shape == .layers { add([u], [value(operand(2), &m)]) }
+        if compares { add([float], [value(i.c, &m)]) }
+        if look == .steps { add([at, at, float], [value(operand(3), &m), value(operand(4), &m), zero]) }
+        if shape != .cube { add([flag, m.type(offset)], [m.flag(true), m.zero(offset)]) }
+        switch look {
+        case .steps: break
+        case .gather: if !isDepth { add([u], [value(operand(3), &m)]) }
+        case .fitting, .level, .bias: add([flag, float, float], [m.flag(look == .level), value(operand(3), &m), zero])
         }
-        var types = [handle, sampler, m.type(at)], values = [t, value(operand(0), &m), value(operand(1), &m)]
-        if shape == .layers { types.append(u); values.append(value(operand(2), &m)) }
-        if shape != .cube { types += [flag, m.type(offset)]; values += [m.flag(true), m.zero(offset)] }
-        let f = m.declared(k, .samples, pair, types + [flag, float, float, u]) { "air.sample_" + what }
-        return field(call(f, values + [m.flag(isLevel), value(operand(3), &m), m.zero(ValueType(.float)), access]), 0)
+        add([u], [access])
+        let result = look != .gather && isDepth ? ValueType(.float) : four, kind = UInt64(look.rawValue) << 40 | (compares ? 1 << 44 : 0)
+        let f = m.declared(k | kind, .samples, m.structure([m.type(result), m.type(ValueType(.int8))], packed: false), types) {
+            "air." + (look == .gather ? "gather_" : "sample_") + (compares ? "compare_" : "") + (isOne ? name + ".f32" : look == .steps ? name + "_grad" + what.dropFirst(name.count) : what)
+        }
+        return field(call(f, values), 0)
     }
 
     // MARK: Functions
