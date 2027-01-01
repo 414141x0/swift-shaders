@@ -31,6 +31,12 @@ private struct Row: OptionSet { var rawValue: Int }
         let x = Small(from: bytes.span.bytes, at: 16), y = Large<Float16>(from: bytes.span.bytes, at: 128)
         #expect(x == a)
         #expect(y.place == b.place && y.strength == 4 && y.label == -3 && y.wide == b.wide)
+        // At the places where Swift has them.
+        let wide = MemoryLayout<Large<Float16>>.offset(of: \.wide)!, picture = MemoryLayout<Large<Float16>>.offset(of: \.picture)!, brain = MemoryLayout<Large<Float16>>.offset(of: \.brain)!
+        let raw = bytes.span.bytes
+        #expect(raw.load(fromByteOffset: 128 + wide + 16, as: Int64.self) == .max)
+        #expect(raw.load(fromByteOffset: 128 + picture, as: UInt64.self) == 77)
+        #expect(raw.load(fromByteOffset: 128 + brain, as: UInt16.self) == 0xBFC0)
         #expect(y.isHidden == 0.25 && y.numbers[1] == [3, 4] && y.numbers[2] == [5, -6] && y.picture.id == 77)
         #expect(y.list.address == 1 << 40 && y.list.count == 9 && y.brain == -1.5)
     }

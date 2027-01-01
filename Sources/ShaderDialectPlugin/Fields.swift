@@ -30,13 +30,14 @@ enum Fields {
     }
     static func storable(_ source: String, of type: String) throws(Mistake) -> String {
         let all = try names(source), isPublic = try Reader.pieces(source).prefix { !$0.isWord("struct") }.contains { $0.isWord("public") || $0.isWord("package") }, a = isPublic ? "public " : ""
-        func place(_ n: String) -> String { "place + (MemoryLayout<Self>.offset(of: \\.\(n)) ?? 0)" }
         return """
         extension \(type): Storable {
             \(a)func store(into bytes: inout MutableRawSpan, at place: Int) {
-        \(all.map { "        self.\($0).store(into: &bytes, at: \(place($0)))\n" }.joined())    }
+                var next = FieldPlaces(from: place)
+        \(all.map { "        self.\($0).store(into: &bytes, at: next(self.\($0)))\n" }.joined())    }
             \(a)init(from bytes: RawSpan, at place: Int) {
-        \(all.map { "        self.\($0) = .init(from: bytes, at: \(place($0)))\n" }.joined())    }
+                var next = FieldPlaces(from: place)
+        \(all.map { "        self.\($0) = next.take(from: bytes)\n" }.joined())    }
         }
         """
     }

@@ -14,6 +14,21 @@ public protocol Storable {
     init(from bytes: RawSpan, at place: Int)
 }
 
+/// Where the fields of a struct are, one after the other, as Swift lays them out. What `@Storable` writes uses it.
+@frozen public struct FieldPlaces {
+    @usableFromInline var end: Int
+    @inlinable public init(from place: Int) { end = place }
+    /// The place of the next field.
+    @inline(always) public mutating func callAsFunction<T: Storable>(_ field: borrowing T) -> Int { place(T.self) }
+    /// The next field.
+    @inline(always) public mutating func take<T: Storable>(from bytes: RawSpan) -> T { T(from: bytes, at: place(T.self)) }
+    @inlinable mutating func place<T>(_ type: T.Type) -> Int {
+        let edge = MemoryLayout<T>.alignment &- 1, place = (end &+ edge) & ~edge
+        end = place &+ MemoryLayout<T>.size
+        return place
+    }
+}
+
 extension HostValue {
     @inlinable public func store(into bytes: inout MutableRawSpan, at place: Int) {
         let type = Self.shaderType, b = shaderBits
