@@ -87,10 +87,10 @@ extension Memory {
 extension Memory {
     /// The same for those who have made sure that there is room.
     package func square<T: HostFraction>(_ i: uint, _ row: uint, _ isTransposed: Bool) -> SIMDGroupMatrix<T> {
-        SIMDGroupMatrix(.call, address(i, T.shaderType), .none, row.node.isKnown ? .none : row.node, x: Int(row.node.bits.x), y: isTransposed ? 1 : 0, function: .matrixLoad)
+        SIMDGroupMatrix(.call, place(i, T.shaderType), .none, row.node.isKnown ? .none : row.node, x: Int(row.node.bits.x), y: isTransposed ? 1 : 0, function: .matrixLoad)
     }
     package func setSquare<T: HostFraction>(_ m: SIMDGroupMatrix<T>, _ i: uint, _ row: uint, _ isTransposed: Bool) {
-        Recording.add(.call, .nothing, m.node, address(i, T.shaderType), row.node.isKnown ? .none : row.node, x: Int(row.node.bits.x), y: isTransposed ? 1 : 0, function: .matrixStore)
+        Recording.add(.call, .nothing, m.node, place(i, T.shaderType), row.node.isKnown ? .none : row.node, x: Int(row.node.bits.x), y: isTransposed ? 1 : 0, function: .matrixStore)
     }
 }
 extension Reads where T: HostFraction {

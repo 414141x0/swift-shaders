@@ -48,7 +48,9 @@ public struct TensorOf<Access: TensorAccess, T: HostNumber, let rank: Int>: Shad
     ///     a.ifAtLeast([8, 8]) { a in For((0..<a.shape[1]).by(8)) { k in sum.add(a.matrix(at: top, k), times: …) } }
     public func ifAtLeast(_ n: [Int], _ body: (Self) -> Void) {
         precondition(n.count == rank && n.allSatisfy { $0 >= 1 }, "each index has its number")
-        If(zip(shape, n).reduce(true as bool) { $0 && $1.0 >= uint($1.1) }) {
+        // The last one has to be in memory as well. The host sees to that, unless somebody gives the numbers one by one.
+        let end = zip(shape, strides).reduce(ulong()) { $0 + ulong($1.0 - 1) * ulong($1.1) }
+        If(zip(shape, n).reduce(end < ulong(memory.count)) { $0 && $1.0 >= uint($1.1) }) {
             // These are there only in here, and so is what is made of them.
             body(Self(memory: memory, shape: zip(shape, n).map { max($0, uint($1)) }, strides: strides, least: n))
         }
@@ -101,9 +103,11 @@ extension TensorOf where T: HostFraction {
     private func square(_ i: [uint], _ body: (uint) -> Void) {
         precondition(i.count == rank && rank >= 2, "a matrix is where its first number is")
         let size = (0..<rank).map { $0 < rank - 2 ? 1 : 8 }
-        func inside(_ t: Self) { body(t.place((0..<rank).map { min(i[$0], t.shape[$0] - uint(size[$0])) })) }
+        func inside(_ t: Self) { body(t.place((0..<rank).map { t.upTo(i[$0], $0, size[$0]) })) }
         if zip(least, size).allSatisfy({ $0 >= $1 }) && least.count == rank { inside(self) } else { ifAtLeast(size, inside) }
     }
+    /// An index from which on there are `n` more.
+    private func upTo(_ i: uint, _ d: Int, _ n: Int) -> uint { Int(i.largest) <= least[d] - n ? i : min(i, shape[d] - uint(n)) }
     fileprivate func matrixThere(_ i: [uint], _ isTransposed: Bool) -> SIMDGroupMatrix<T> {
         @Local var m = SIMDGroupMatrix<T>()
         square(i) { m = memory.square($0, strides[rank - 2], isTransposed) }
