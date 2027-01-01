@@ -1,5 +1,6 @@
 // swift-tools-version: 6.4
 
+import CompilerPluginSupport
 import PackageDescription
 
 let settings: [SwiftSetting] = [.enableExperimentalFeature("Lifetimes"), .swiftLanguageMode(.v6), .strictMemorySafety()]
@@ -9,6 +10,7 @@ let package = Package(
     platforms: [.macOS("27.0"), .iOS("27.0"), .tvOS("27.0"), .visionOS("27.0")],
     products: [
         .library(name: "Shaders", targets: ["Shaders"]),
+        .library(name: "ShaderDialect", targets: ["ShaderDialect"]),
         .library(name: "ShaderIR", targets: ["ShaderIR"]),
         .library(name: "AIR", targets: ["AIR"]),
     ],
@@ -17,6 +19,8 @@ let package = Package(
         .target(name: "ShaderIR", swiftSettings: settings),
         .target(name: "AIR", dependencies: ["ShaderIR"], swiftSettings: settings),
         .target(name: "Shaders", dependencies: ["ShaderIR", .product(name: "Sync", package: "swift-sync")], swiftSettings: settings),
-        .testTarget(name: "ShaderTests", dependencies: ["Shaders", "AIR"], swiftSettings: settings),
+        .macro(name: "ShaderDialectPlugin", swiftSettings: settings),
+        .target(name: "ShaderDialect", dependencies: ["ShaderDialectPlugin", "Shaders"], swiftSettings: settings),
+        .testTarget(name: "ShaderTests", dependencies: ["Shaders", "ShaderDialect", "AIR"], swiftSettings: settings),
     ]
 )

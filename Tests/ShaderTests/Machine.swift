@@ -54,8 +54,6 @@ struct Machine {
     /// What is in each buffer afterwards.
     @discardableResult func run(_ s: Shader, threads: MTLSize, group: MTLSize? = nil, report: (any MTLBuffer)? = nil, _ given: [Argument]) throws -> [[UInt32]] {
         let pipeline = try device.makeComputePipelineState(function: function(s))
-        // Other tests may have asked for reports meanwhile.
-        let report = report ?? (s.program.reports ? device.makeBuffer(length: 32) : nil)
         let (bytes, buffers, textures) = arguments(s.program, given)
         let commands = queue.makeCommandBuffer()!, encoder = commands.makeComputeCommandEncoder()!
         if let report { encoder.setBuffer(report, offset: 0, index: 1) }

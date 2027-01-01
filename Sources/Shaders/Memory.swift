@@ -27,7 +27,7 @@ extension Value where T == UInt32 {
     func address(_ i: uint, _ type: ValueType, offset: Int = 0) -> Node {
         let i = start.map { $0 + i } ?? i
         let inside = i.upTo(last), isSafe = inside.node.ref == i.node.ref && inside.node.bits == i.node.bits
-        if Shader.reportsMistakes, !isSafe { tell(i) }
+        if !isSafe, Recording.with({ $0.tells }) { tell(i) }
         return Recording.add(.address, .pointer(to: type, in: pointer.type.space), pointer, inside.node, x: stride, y: offset)
     }
     /// Says that there is no `i`, if there isn't, and if nobody said anything before.

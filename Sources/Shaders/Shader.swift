@@ -6,39 +6,40 @@ public import ShaderIR
 /// A program for the GPU, written in Swift.
 public struct Shader: Sendable {
     public let program: Program
-    /// Whether shaders that are written down from now on tell when they were given an index that there isn't, instead of silently taking the last one. That is for
-    /// finding mistakes: it takes time, and it also tells of values that a `select` doesn't take in the end.
-    public static var reportsMistakes: Bool { get { Recording.isReporting } set { Recording.isReporting = newValue } }
+    private let record: @Sendable (_ tells: Bool) -> Program
+    /// The same program, but one that tells when it was given an index that there isn't, instead of silently taking the last one. That is for finding mistakes: it takes time, and
+    /// it also tells of values that a `select` doesn't take in the end. The host gives it room for that, see `Input.report`.
+    public var telling: Shader { Shader(program: record(true), record: record) }
 
     /// A program that many threads do at once.
     /// - Parameters:
     ///   - group: How many threads run together and share memory, up to 1024, for programs that count on it. All groups are whole then: threads also run for what is left of the
     ///     last one. 0 leaves it to the device.
     ///   - precise: Whether nothing may be computed in another order, and what isn't a number has to stay so.
-    public static func kernel(_ name: String, group: Int = 0, precise: Bool = false, _ body: (KernelInputs) -> Void) -> Shader {
+    public static func kernel(_ name: String, group: Int = 0, precise: Bool = false, _ body: @escaping @Sendable (KernelInputs) -> Void) -> Shader {
         Shader(name, .kernel, precise, group: group) { body(KernelInputs()); return [] }
     }
     /// Where a corner of a triangle is, and nothing else.
-    public static func vertex(_ name: String, _ body: (VertexInputs) -> float4) -> Shader {
+    public static func vertex(_ name: String, _ body: @escaping @Sendable (VertexInputs) -> float4) -> Shader {
         Shader(name, .vertex, false) { [(.position, body(VertexInputs()).node)] }
     }
     /// Where a corner of a triangle is, and what the pixels get to know from it.
-    public static func vertex<V: Varyings>(_ name: String, _ body: (VertexInputs) -> (float4, V)) -> Shader {
+    public static func vertex<V: Varyings>(_ name: String, _ body: @escaping @Sendable (VertexInputs) -> (float4, V)) -> Shader {
         Shader(name, .vertex, false) {
             let (position, v) = body(VertexInputs())
             return [(.position, position.node)] + v.written().enumerated().map { (.varying($0), $1) }
         }
     }
     /// The colour of a pixel, or several for as many textures: `Targets`.
-    public static func fragment<C: FragmentResult>(_ name: String, precise: Bool = false, _ body: (FragmentInputs) -> C) -> Shader {
+    public static func fragment<C: FragmentResult>(_ name: String, precise: Bool = false, _ body: @escaping @Sendable (FragmentInputs) -> C) -> Shader {
         Shader(name, .fragment, precise) { body(FragmentInputs()).outputs }
     }
     /// The same for a shader that gets something from the corners.
-    public static func fragment<V: Varyings, C: FragmentResult>(_ name: String, of: V.Type = V.self, precise: Bool = false, _ body: (FragmentInputs, V) -> C) -> Shader {
+    public static func fragment<V: Varyings, C: FragmentResult>(_ name: String, of: V.Type = V.self, precise: Bool = false, _ body: @escaping @Sendable (FragmentInputs, V) -> C) -> Shader {
         Shader(name, .fragment, precise) { body(FragmentInputs(), V.read()).outputs }
     }
     /// The same for what a mesh shader makes: `T` is that of the whole triangle.
-    public static func fragment<V: Varyings, T: Varyings, C: FragmentResult>(_ name: String, of: V.Type = V.self, _ triangle: T.Type, precise: Bool = false, _ body: (FragmentInputs, V, T) -> C) -> Shader {
+    public static func fragment<V: Varyings, T: Varyings, C: FragmentResult>(_ name: String, of: V.Type = V.self, _ triangle: T.Type, precise: Bool = false, _ body: @escaping @Sendable (FragmentInputs, V, T) -> C) -> Shader {
         Shader(name, .fragment, precise) { body(FragmentInputs(), V.read(), T.read(isOfTriangle: true)).outputs }
     }
     /// Makes triangles by itself, in groups of threads, instead of one corner after another.
@@ -46,23 +47,27 @@ public struct Shader: Sendable {
     ///   - group: How many threads a group has.
     ///   - corners: How many corners a group makes at most, up to 256.
     ///   - triangle: What is the same for a whole triangle.
-    public static func mesh<V: Varyings, T: Varyings>(_ name: String, group: Int, corners: Int, triangles: Int, of: V.Type, _ triangle: T.Type, _ body: (MeshInputs, Mesh<V, T>) -> Void) -> Shader {
+    public static func mesh<V: Varyings, T: Varyings>(_ name: String, group: Int, corners: Int, triangles: Int, of: V.Type, _ triangle: T.Type, _ body: @escaping @Sendable (MeshInputs, Mesh<V, T>) -> Void) -> Shader {
         Shader(name, .mesh, false, group: group) { body(MeshInputs(), Mesh(corners: corners, triangles: triangles)); return [] }
     }
-    public static func mesh<V: Varyings>(_ name: String, group: Int, corners: Int, triangles: Int, of: V.Type, _ body: (MeshInputs, Mesh<V, Nothing>) -> Void) -> Shader {
+    public static func mesh<V: Varyings>(_ name: String, group: Int, corners: Int, triangles: Int, of: V.Type, _ body: @escaping @Sendable (MeshInputs, Mesh<V, Nothing>) -> Void) -> Shader {
         mesh(name, group: group, corners: corners, triangles: triangles, of: of, Nothing.self, body)
     }
     /// Decides how many groups of a mesh shader there are, and hands something on to them.
-    public static func object(_ name: String, group: Int = 1, _ body: (ObjectInputs) -> Void) -> Shader {
+    public static func object(_ name: String, group: Int = 1, _ body: @escaping @Sendable (ObjectInputs) -> Void) -> Shader {
         Shader(name, .object, false, group: group) { body(ObjectInputs()); return [] }
     }
 
-    private init(_ name: String, _ stage: Stage, _ isPrecise: Bool, group: Int = 0, _ body: () -> [(Output, Node)]) {
+    private init(_ name: String, _ stage: Stage, _ isPrecise: Bool, group: Int = 0, _ body: @escaping @Sendable () -> [(Output, Node)]) {
         precondition(0...1024 ~= group, "a group has up to 1024 threads")
-        var p = Recording.record(name, stage, group: group, body)
-        p.isPrecise = isPrecise
-        program = p
+        let record: @Sendable (Bool) -> Program = { tells in
+            var p = Recording.record(name, stage, group: group, tells: tells, body)
+            p.isPrecise = isPrecise
+            return p
+        }
+        self.init(program: record(false), record: record)
     }
+    private init(program: Program, record: @escaping @Sendable (Bool) -> Program) { self.program = program; self.record = record }
 }
 
 // MARK: What a shader gets
@@ -146,7 +151,7 @@ public struct FragmentInputs: ShaderInputs {
 }
 
 /// What a shader for pixels can give.
-public protocol FragmentResult { var outputs: [(Output, Node)] { get } }
+public protocol FragmentResult: Sendable { var outputs: [(Output, Node)] { get } }
 extension Value: FragmentResult { public var outputs: [(Output, Node)] { [(.target(0), colour(node))] } }
 extension Vector: FragmentResult { public var outputs: [(Output, Node)] { [(.target(0), colour(node))] } }
 /// A colour with fewer than four numbers is opaque. Without that, nobody knows what becomes of it where colours are blended.
@@ -170,7 +175,7 @@ public struct Targets: FragmentResult {
 // MARK: From the corners to the pixels
 
 /// What the corners of a triangle say to its pixels. Both shaders go through it in the same way, so they can't misunderstand each other.
-public protocol Varyings {
+public protocol Varyings: Sendable {
     init()
     mutating func visit(_ v: inout VaryingVisitor)
 }

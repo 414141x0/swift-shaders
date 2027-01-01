@@ -18,17 +18,24 @@ public struct Recorder: Sendable {
     /// The struct of all arguments, and how many of them are buffers.
     let arguments = Ref(instruction: 1)
     var buffers = 0, inputs: [Ref] = []
+    /// Whether the program is to tell of an index that there isn't.
+    public let tells: Bool
+    /// The pieces of the program that are over, and that the GPU may not have come to. What was made there can't be used any more, except for what variables have taken out of there.
+    private var over: [Range<Int>] = [], kept: Set<Int32> = []
 
     /// A way from one block to another, and what the variables were on it.
     struct Edge: Sendable { var from: Label, variables: [Ref] }
     /// A piece of program that can be left, or begun again, from inside.
     struct Frame: Sendable {
+        /// Where it begins.
+        var start = 0
         var end: Label, next: Label?, leaving: [Edge] = [], repeating: [Edge] = []
         /// How many variables there were before it.
         var depth: Int
     }
 
-    public init(name: String, stage: Stage, group: Int = 0) {
+    public init(name: String, stage: Stage, group: Int = 0, tells: Bool = false) {
+        self.tells = tells
         program = Program(name: name, stage: stage)
         program.group = group
         program.instructions.reserveCapacity(256)
@@ -135,6 +142,19 @@ public struct Recorder: Sendable {
 
     // MARK: Blocks
 
+    /// Says that what was written down from `start` on is over.
+    private mutating func close(from start: Int) {
+        while let last = over.last, last.lowerBound >= start { over.removeLast() }
+        over.append(start..<program.instructions.count)
+    }
+    /// Whether the GPU has come to where a value was made, if it is here now.
+    public func isThere(_ r: Ref) -> Bool {
+        guard r.isInstruction, let last = over.last, r.index < last.upperBound else { return true }
+        var low = 0, high = over.count
+        while low < high { let m = (low + high) / 2; if over[m].upperBound <= r.index { low = m + 1 } else { high = m } }
+        return !over[low].contains(r.index) || program.instructions[r.index].op == .input || kept.contains(r.rawValue)
+    }
+
     mutating func label() -> Label { labels += 1; return Label(number: labels - 1) }
     var edge: Edge { Edge(from: current, variables: variables) }
 
@@ -148,7 +168,10 @@ public struct Recorder: Sendable {
         add(Instruction(.block, .nothing, x: l.number))
         for v in 0..<depth {
             let first = resolved(edges[0].variables[v])
-            if edges.allSatisfy({ resolved($0.variables[v]) == first }) { variables[v] = first } else {
+            if edges.allSatisfy({ resolved($0.variables[v]) == first }) {
+                variables[v] = first
+                if !isThere(first) { kept.insert(first.rawValue) }
+            } else {
                 let type = program.type(of: first)
                 variables[v] = add(.phi, type, many: edges.flatMap { [$0.variables[v], Ref(rawValue: $0.from.number)] })
             }
@@ -164,39 +187,42 @@ public struct Recorder: Sendable {
     }
 
     /// Does `yes` where the condition is so, else `no`.
-    public struct Choice: Sendable { var end: Label, no: Label, before: Edge?, edges: [Edge] = [], depth: Int }
+    public struct Choice: Sendable { var end: Label, no: Label, before: Edge?, edges: [Edge] = [], depth: Int, start: Int }
     public mutating func beginChoice(_ condition: Ref) -> Choice {
         let yes = label(), no = label(), end = label()
         let before = isReachable ? edge : nil
         add(Instruction(.branch, .nothing, condition, x: yes.number, y: no.number))
+        let place = program.instructions.count
         start(yes, from: before.map { [$0] } ?? [], depth: variables.count)
-        return Choice(end: end, no: no, before: before, depth: variables.count)
+        return Choice(end: end, no: no, before: before, depth: variables.count, start: place)
     }
     public mutating func otherwise(_ c: inout Choice) {
         if let e = jump(to: c.end) { c.edges.append(e) }
+        close(from: c.start)
         if let b = c.before { variables = b.variables }
         start(c.no, from: c.before.map { [$0] } ?? [], depth: c.depth)
     }
     public mutating func endChoice(_ c: Choice) {
         var edges = c.edges
         if let e = jump(to: c.end) { edges.append(e) }
+        close(from: c.start)
         start(c.end, from: edges, depth: c.depth)
     }
 
     /// What is done again and again, until something leaves it.
-    public struct Loop: Sendable { var head: Label, phis: [Ref], before: [Ref] }
+    public struct Loop: Sendable { var head: Label, phis: [Ref], before: [Ref], start: Int }
     public mutating func beginLoop() -> Loop {
         let head = label(), end = label(), next = label()
-        let from = jump(to: head)
+        let from = jump(to: head), place = program.instructions.count
         frames.append(Frame(end: end, next: next, depth: variables.count))
         isReachable = from != nil
-        guard let from else { return Loop(head: head, phis: [], before: []) }
+        guard let from else { return Loop(head: head, phis: [], before: [], start: place) }
         current = head
         program.blockCount += 1
         add(Instruction(.block, .nothing, x: head.number))
         // Nobody knows yet what changes in it, so everything may.
         for v in variables.indices { variables[v] = add(.phi, program.type(of: resolved(from.variables[v])), many: [from.variables[v], Ref(rawValue: from.from.number), .none, .none]) }
-        return Loop(head: head, phis: variables, before: from.variables)
+        return Loop(head: head, phis: variables, before: from.variables, start: place)
     }
     /// The place that `continue` goes to.
     public mutating func nextRound() {
@@ -218,16 +244,35 @@ public struct Recorder: Sendable {
             // It is never done twice.
             for (v, phi) in l.phis.enumerated() { same[phi.rawValue] = l.before[v] }
         }
+        close(from: l.start)
         start(frame.end, from: frame.leaving, depth: frame.depth)
     }
 
+    /// A loop that is written down once for each of its rounds.
+    public mutating func beginRounds() { frames.append(Frame(start: program.instructions.count, end: label(), next: label(), depth: variables.count)) }
+    public mutating func nextOfRounds() {
+        let i = frames.count - 1
+        guard let next = frames[i].next else { preconditionFailure("there is no loop here") }
+        let last = jump(to: next)
+        // Somebody may not have come to the end of it.
+        if !frames[i].repeating.isEmpty { close(from: frames[i].start) }
+        start(next, from: frames[i].repeating + (last.map { [$0] } ?? []), depth: frames[i].depth)
+        frames[i].repeating = []; frames[i].next = label()
+    }
+    public mutating func endRounds() {
+        let last = jump(to: frames[frames.count - 1].end), frame = frames.removeLast()
+        if !frame.leaving.isEmpty { close(from: frame.start) }
+        start(frame.end, from: frame.leaving + (last.map { [$0] } ?? []), depth: frame.depth)
+    }
+
     /// A piece that can be left from inside. Gives its number.
-    public mutating func beginScope() -> Int { frames.append(Frame(end: label(), next: nil, depth: variables.count)); return frames.count - 1 }
+    public mutating func beginScope() -> Int { frames.append(Frame(start: program.instructions.count, end: label(), next: nil, depth: variables.count)); return frames.count - 1 }
     public mutating func endScope() {
         let end = frames[frames.count - 1].end
         let last = jump(to: end)
         let frame = frames.removeLast()
         let edges = frame.leaving + (last.map { [$0] } ?? [])
+        if !frame.leaving.isEmpty { close(from: frame.start) }
         start(end, from: edges, depth: frame.depth)
     }
     /// Leaves the piece `n`, or the innermost loop.

@@ -26,6 +26,19 @@ public func If(_ condition: bool, _ yes: () -> Void, `else` no: () -> Void = {})
     Recording.with { [choice] in $0.endChoice(choice) }
 }
 
+/// Chooses between two values, of which only one is worked out. `select` works out both, which is quicker for simple ones.
+public func If<V: ShaderValue>(_ condition: bool, _ yes: () -> V, `else` no: () -> V) -> V {
+    @Local var result = V(node: Node(known: V.shaderType, .zero))
+    If(condition) { result = yes() } else: { result = no() }
+    return result
+}
+/// The same for what is known while the shader is written down: only one of both is written.
+public func If(_ condition: Bool, _ yes: () -> Void, `else` no: () -> Void = {}) { if condition { yes() } else { no() } }
+public func If<V: ShaderValue>(_ condition: Bool, _ yes: () -> V, `else` no: () -> V) -> V { if condition { yes() } else { no() } }
+
+/// Once, and again while the condition is so.
+public func Repeat(_ body: () -> Void, while condition: @autoclosure () -> bool) { repeated(while: { true }, body) { If(!condition()) { Break() } } }
+
 /// Again and again while the condition is so.
 public func While(_ condition: @autoclosure () -> bool, _ body: () -> Void) { repeated(while: condition, body) {} }
 
@@ -64,6 +77,13 @@ public func For<T>(_ steps: Steps<T>, _ body: (Value<T>) -> Void) {
 public func For(_ range: Range<Int>, _ body: (uint) -> Void) {
     precondition(range.lowerBound >= 0 && range.upperBound <= Int(UInt32.max), "a uint can't be that")
     For(uint(range.lowerBound)..<uint(range.upperBound), body)
+}
+
+/// For everything that Swift can go through. It is all written down, one after the other.
+@_disfavoredOverload public func For<S: Sequence>(_ all: S, _ body: (S.Element) -> Void) {
+    Recording.with { $0.beginRounds() }
+    for x in all { body(x); Recording.with { $0.nextOfRounds() } }
+    Recording.with { $0.endRounds() }
 }
 
 /// Leaves the innermost loop, or goes on with its next round.

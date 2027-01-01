@@ -18,13 +18,11 @@ public struct Node: Sendable {
 enum Recording {
     private struct State { var recorder: Recorder?, serial: UInt32 = 0 }
     private static let turn = Mutex<Void>(()), state = Mutex(State())
-    private static let reports = Mutex(false)
-    static var isReporting: Bool { get { reports.withLock { $0 } } set { reports.withLock { $0 = newValue } } }
 
     /// Writes down what `body` does.
-    static func record(_ name: String, _ stage: Stage, group: Int, _ body: () -> [(Output, Node)]) -> Program {
+    static func record(_ name: String, _ stage: Stage, group: Int, tells: Bool, _ body: () -> [(Output, Node)]) -> Program {
         turn.withLock { _ in
-            state.withLock { $0.serial &+= 1; $0.recorder = Recorder(name: name, stage: stage, group: group) }
+            state.withLock { $0.serial &+= 1; $0.recorder = Recorder(name: name, stage: stage, group: group, tells: tells) }
             let outputs = body()
             return state.withLock { s in
                 let out = outputs.map { ($0.0, ref($0.1, &s)) }
@@ -51,6 +49,7 @@ enum Recording {
     private static func ref(_ n: Node, _ s: inout State) -> Ref {
         if !n.isKnown {
             precondition(n.recording == s.serial, "a value of one shader was used in another")
+            precondition(s.recorder?.isThere(n.ref) ?? false, "what was worked out in an `If` or a loop isn't there outside of it: put it into a variable with `@Local`")
             return n.ref
         }
         return n.type == .nothing ? .none : s.recorder!.constant(Constant(n.type, n.bits))

@@ -77,7 +77,7 @@ private func write(_ all: [Piece], _ v: [Local<uint>], _ leave: Leave) {
         }
     }
     @Test func functions() throws {
-        func root(_ x: float) -> float { Function { give in If(x < 0) { give(-1) }; If(x > 100) { give(10) }; give(sqrt(x)) } }
+        @Sendable func root(_ x: float) -> float { Function { give in If(x < 0) { give(-1) }; If(x > 100) { give(10) }; give(sqrt(x)) } }
         let s = Shader.kernel("functions") { p in
             let x = p.reads(float.self), y = p.writes(float.self)
             @Local var v = float2(x[p.index], 1)
@@ -99,5 +99,23 @@ private func write(_ all: [Piece], _ v: [Local<uint>], _ leave: Leave) {
         func power(_ n: Int) -> Program { Shader.kernel("power") { p in let x = p.reads(float.self), y = p.writes(float.self); var v = x[p.index]; for _ in 1..<n { v *= x[p.index] }; y[p.own] = v }.program }
         #expect(power(3).blockCount == 1)
         #expect(power(9).instructions.count { $0.op == .multiply } == power(1).instructions.count { $0.op == .multiply } + 8)
+    }
+    /// What was worked out in a branch can't be used behind it, unless a variable has taken it out of there.
+    @Test func nothingLeavesItsBlock() async {
+        await #expect(processExitsWith: .failure) {
+            _ = Shader.kernel("wrong") { p in let to = p.writes(float.self); var x = float(p.index); If(x > 3) { x = x * 2 }; to[p.own] = x }
+        }
+        await #expect(processExitsWith: .success) {
+            _ = Shader.kernel("right") { p in
+                let to = p.writes(float.self)
+                @Local var x = float(p.index); @Local var y = float(0)
+                If(x > 3) { x = x * 2 }
+                While(true) { y = y + x; If(y > 9) { Break() } }
+                // A scope that nobody leaves is always gone through.
+                var z = x
+                Scope { _ in z = x + y }
+                to[p.own] = x + y + z
+            }
+        }
     }
 }

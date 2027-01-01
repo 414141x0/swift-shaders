@@ -8,7 +8,7 @@ private let samples: [Float] = (0..<64).map { Float($0) * 0.37 - 9.3 } + [0, 1, 
 @Suite struct NumberTests {
     /// One kernel for all functions of one number, and one for those of two: compared with what the CPU says.
     @Test func functionsOfOne() throws {
-        let all: [(String, (float) -> float, (Float) -> Float)] = [
+        let all: [(String, @Sendable (float) -> float, @Sendable (Float) -> Float)] = [
             ("sin", { Shaders.sin($0) }, { Foundation.sin($0) }), ("cos", { Shaders.cos($0) }, { Foundation.cos($0) }), ("tan", { Shaders.tan($0) }, { Foundation.tan($0) }),
             ("asin", { Shaders.asin(fract($0)) }, { Foundation.asin($0 - $0.rounded(.down)) }), ("acos", { Shaders.acos(fract($0)) }, { Foundation.acos($0 - $0.rounded(.down)) }), ("atan", { Shaders.atan($0) }, { Foundation.atan($0) }),
             ("sinh", { Shaders.sinh(clamp($0, -3, 3)) }, { Foundation.sinh(Swift.min(Swift.max($0, -3), 3)) }), ("cosh", { Shaders.cosh(clamp($0, -3, 3)) }, { Foundation.cosh(Swift.min(Swift.max($0, -3), 3)) }), ("tanh", { Shaders.tanh($0) }, { Foundation.tanh($0) }),
@@ -33,7 +33,7 @@ private let samples: [Float] = (0..<64).map { Float($0) * 0.37 - 9.3 } + [0, 1, 
         } }
     }
     @Test func functionsOfTwo() throws {
-        let all: [(String, (float, float) -> float, (Float, Float) -> Float)] = [
+        let all: [(String, @Sendable (float, float) -> float, @Sendable (Float, Float) -> Float)] = [
             ("+", { $0 + $1 }, { $0 + $1 }), ("-", { $0 - $1 }, { $0 - $1 }), ("*", { $0 * $1 }, { $0 * $1 }), ("/", { $0 / ($1 + 20) }, { $0 / ($1 + 20) }), ("min", { min($0, $1) }, { Swift.min($0, $1) }), ("max", { max($0, $1) }, { Swift.max($0, $1) }),
             ("pow", { Shaders.pow(abs($0) + 0.1, clamp($1, -3, 3)) }, { Foundation.pow(Swift.abs($0) + 0.1, Swift.min(Swift.max($1, -3), 3)) }), ("atan2", { Shaders.atan2($0, $1) }, { Foundation.atan2($0, $1) }), ("fmod", { Shaders.fmod($0, $1 + 20) }, { Foundation.fmod($0, $1 + 20) }),
             ("fma", { Shaders.fma($0, $1, 3) }, { $0 * $1 + 3 }), ("mix", { mix($0, $1, 0.3) }, { $0 + ($1 - $0) * 0.3 }), ("==", { float($0 == $1) }, { $0 == $1 ? 1 : 0 }), ("!=", { float($0 != $1) }, { $0 != $1 ? 1 : 0 }), ("<=", { float($0 <= $1) }, { $0 <= $1 ? 1 : 0 }), (">=", { float($0 >= $1) }, { $0 >= $1 ? 1 : 0 }),
@@ -49,7 +49,7 @@ private let samples: [Float] = (0..<64).map { Float($0) * 0.37 - 9.3 } + [0, 1, 
         } }
     }
     @Test func wholeNumbers() throws {
-        let all: [(String, (int, int) -> int, (Int32, Int32) -> Int32)] = [
+        let all: [(String, @Sendable (int, int) -> int, @Sendable (Int32, Int32) -> Int32)] = [
             ("+", { $0 + $1 }, { $0 &+ $1 }), ("-", { $0 - $1 }, { $0 &- $1 }), ("*", { $0 * $1 }, { $0 &* $1 }), ("/", { $0 / $1 }, { $0 / ($1 == 0 ? 1 : $1) }), ("%", { $0 % $1 }, { $0 % ($1 == 0 ? 1 : $1) }),
             ("&", { $0 & $1 }, { $0 & $1 }), ("|", { $0 | $1 }, { $0 | $1 }), ("^", { $0 ^ $1 }, { $0 ^ $1 }), ("~", { ~$0 + $1 }, { ~$0 &+ $1 }), ("<<", { $0 << $1 }, { $0 &<< $1 }), (">>", { $0 >> $1 }, { $0 &>> $1 }), (">>>", { int(bitsOf: uint(bitsOf: $0) >> 3) + $1 }, { Int32(bitPattern: UInt32(bitPattern: $0) >> 3) &+ $1 }),
             ("abs", { abs($0) + $1 }, { Swift.abs($0) &+ $1 }), ("min", { min($0, $1) }, { Swift.min($0, $1) }), ("max", { max($0, $1) }, { Swift.max($0, $1) }), ("clamp", { clamp($0, -5, 5) + $1 }, { Swift.min(Swift.max($0, -5), 5) &+ $1 }),
