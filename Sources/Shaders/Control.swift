@@ -54,6 +54,12 @@ public func For<T>(_ steps: Steps<T>, _ body: (Value<T>) -> Void) {
     repeated(while: { i < steps.end }) { body(i) } next: { i += steps.step }
 }
 
+/// The same as often as is known already. The numbers are `uint`s, unless they are used as something else.
+public func For(_ range: Range<Int>, _ body: (uint) -> Void) {
+    precondition(range.lowerBound >= 0 && range.upperBound <= Int(UInt32.max), "a uint can't be that")
+    For(uint(range.lowerBound)..<uint(range.upperBound), body)
+}
+
 /// Leaves the innermost loop, or goes on with its next round.
 public func Break() { Recording.with { $0.leave() } }
 public func Continue() { Recording.with { $0.again() } }

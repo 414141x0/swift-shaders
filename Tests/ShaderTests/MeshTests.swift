@@ -47,7 +47,7 @@ private struct Order: BitwiseCopyable { var left: Float, size: SIMD2<Float>, tin
     @Test func severalTargets() throws {
         let m = Machine.shared, d = MTLRenderPipelineDescriptor()
         let corner = Shader.vertex("corner") { v in float4(float2(float(v.vertex & 1), float(v.vertex >> 1)) * 2 - 1, 0.5, 1) }
-        let both = Shader.fragment("both") { f in Targets(half4(1, 0.5, 0, 1), uint4(7, 0, 0, 0), depth: f.position.x / 8) }
+        let both = Shader.fragment("both") { f in Targets(half2(1, 0.5), uint(7), depth: f.position.x / 8) }
         d.vertexFunction = try m.function(corner); d.fragmentFunction = try m.function(both)
         d.colorAttachments[0].pixelFormat = .rgba8Unorm; d.colorAttachments[1].pixelFormat = .r32Uint; d.depthAttachmentPixelFormat = .depth32Float
         let pipeline = try m.device.makeRenderPipelineState(descriptor: d), pass = MTLRenderPassDescriptor()

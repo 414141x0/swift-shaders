@@ -141,12 +141,20 @@ public struct FragmentInputs: ShaderInputs {
 
 /// What a shader for pixels can give.
 public protocol FragmentResult { var outputs: [(Output, Node)] { get } }
-extension Value: FragmentResult { public var outputs: [(Output, Node)] { [(.target(0), node)] } }
-extension Vector: FragmentResult { public var outputs: [(Output, Node)] { [(.target(0), node)] } }
+extension Value: FragmentResult { public var outputs: [(Output, Node)] { [(.target(0), colour(node))] } }
+extension Vector: FragmentResult { public var outputs: [(Output, Node)] { [(.target(0), colour(node))] } }
+/// A colour with fewer than four numbers is opaque. Without that, nobody knows what becomes of it where colours are blended.
+private func colour(_ n: Node) -> Node {
+    let scalar = n.type.scalar, lanes = Int(n.type.lanes)
+    guard scalar.isFloat, lanes < 4 else { return n }
+    var all = Node(known: ValueType(scalar, 4), [0, 0, 0, scalar == .half ? UInt32(Float16(1).bitPattern) : Float(1).bitPattern])
+    for i in 0..<lanes { all = Recording.add(.insert, all.type, all, lanes == 1 ? n : Recording.add(.extract, n.type.lane, n, x: i), x: i) }
+    return all
+}
 /// Colours for several textures, and how far away the pixel is, if the shader decides that.
 public struct Targets: FragmentResult {
     public let outputs: [(Output, Node)]
-    private init(_ colors: [Node], _ depth: float?) { outputs = colors.enumerated().map { (.target($0), $1) } + (depth.map { [(.depth, $0.node)] } ?? []) }
+    private init(_ colors: [Node], _ depth: float?) { outputs = colors.enumerated().map { (.target($0), colour($1)) } + (depth.map { [(.depth, $0.node)] } ?? []) }
     public init<A: NumberValue>(_ a: A, depth: float? = nil) { self.init([a.node], depth) }
     public init<A: NumberValue, B: NumberValue>(_ a: A, _ b: B, depth: float? = nil) { self.init([a.node, b.node], depth) }
     public init<A: NumberValue, B: NumberValue, C: NumberValue>(_ a: A, _ b: B, _ c: C, depth: float? = nil) { self.init([a.node, b.node, c.node], depth) }
