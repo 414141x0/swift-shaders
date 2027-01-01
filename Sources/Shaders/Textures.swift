@@ -66,7 +66,7 @@ extension Layers { public subscript(i: Int) -> View { self[uint(i)] } }
 /// A texture, and how one looks at it.
 public struct Glance: Sendable {
     let node: Node
-    var layer: uint?, offset: Node?, least: float?
+    var layer: uint?, offset: Node?, least: float?, isCoherent = false
     init(node: Node) { self.node = node }
     private var shape: TextureShape { node.type.shape }
 
@@ -78,8 +78,8 @@ public struct Glance: Sendable {
         if look == .level, let l = least { more = [max(float(node: more[0]), l).node]; least = nil }
         return V(node: Recording.add(.sample, V.shaderType, node, uint(look.rawValue).node, against, many: [s.node, place, layer?.node ?? none, beside, (least ?? 0).node] + more))
     }
-    func read<V: ShaderValue>(_ p: some PixelPlace, level: uint) -> V { V(node: Recording.add(.readTexture, V.shaderType, node, many: [p.pixel, p.side ?? uint(0).node, layer?.node ?? uint(0).node, level.node])) }
-    func write<V: ShaderValue>(_ p: some PixelPlace, _ colour: V, level: uint) { Recording.add(.writeTexture, .nothing, node, many: [p.pixel, p.side ?? uint(0).node, layer?.node ?? uint(0).node, level.node, colour.node]) }
+    func read<V: ShaderValue>(_ p: some PixelPlace, level: uint) -> V { V(node: Recording.add(.readTexture, V.shaderType, node, isCoherent ? uint(1).node : .none, many: [p.pixel, p.side ?? uint(0).node, layer?.node ?? uint(0).node, level.node])) }
+    func write<V: ShaderValue>(_ p: some PixelPlace, _ colour: V, level: uint) { Recording.add(.writeTexture, .nothing, node, isCoherent ? uint(1).node : .none, many: [p.pixel, p.side ?? uint(0).node, layer?.node ?? uint(0).node, level.node, colour.node]) }
     func fact<V: ShaderValue>(_ f: TextureFact, _ b: Node = .none, _ c: Node = .none) -> V { V(.textureFact, node, b, c, x: Int(f.rawValue)) }
     func size<V: IntegerValue>(level: uint) -> V {
         let n = Int(V.shaderType.lanes), all = [TextureFact.width, .height, .depth].prefix(n).map { fact($0, level.node) as uint }
@@ -181,7 +181,7 @@ public enum PaintAndRead: CanvasUse { public static var access: TextureAccess { 
 
 /// A picture that is painted on. See `Canvas` and `MutableTexture`.
 public struct CanvasOf<T: HostNumber, Form: TextureForm, Use: CanvasUse>: TextureView {
-    let glance: Glance
+    var glance: Glance
     public init(_ g: Glance) { glance = g }
     public static var shape: TextureShape { TextureShape(Form.form) }
     public static var number: Scalar { T.shaderType.scalar }
@@ -207,6 +207,8 @@ extension CanvasOf where Use == OnlyPaint, Form == Flat {
 }
 extension CanvasOf where Use == PaintAndRead {
     public subscript(pixel: Form.Pixel) -> Color { get { glance.read(pixel, level: 0) } nonmutating set { write(newValue, at: pixel) } }
+    /// The same picture for groups that look at each other's pixels while they run, as in ``Shares/coherent``.
+    public var coherent: Self { var c = self; c.glance.isCoherent = true; return c }
     /// Says that this thread wants to read what it has painted.
     public func settle() { Recording.add(.textureFence, .nothing, glance.node) }
 }

@@ -5,6 +5,21 @@ import Shaders
 import Testing
 
 @Suite("Textures") struct TextureTests {
+    /// Pixels that other groups see while they run are read and written by other functions, and are the same.
+    @Test func coherentPixels() throws {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Uint, width: 4, height: 2, mipmapped: false)
+        d.usage = [.shaderRead, .shaderWrite]; d.storageMode = .shared
+        let t = try #require(Machine.shared.device.makeTexture(descriptor: d))
+        let s = Shader.kernel("shared") { p in
+            let t = p.next(MutableTexture<UInt32>.self).coherent, i = p.index
+            t[uint2(i, 0)] = uint4(i, 1, 2, 3)
+            t.settle()
+            t[uint2(i, 1)] = t[uint2(i, 0)] * 2
+        }
+        _ = try Machine.shared.run(s, threads: 4, [.texture(t)])
+        let found = unsafe [UInt32](unsafeUninitializedCapacity: 32) { b, n in unsafe t.getBytes(b.baseAddress!, bytesPerRow: 64, from: MTLRegionMake2D(0, 0, 4, 2), mipmapLevel: 0); n = 32 }
+        #expect(found == [0, 1, 2, 3, 1, 1, 2, 3, 2, 1, 2, 3, 3, 1, 2, 3, 0, 2, 4, 6, 2, 2, 4, 6, 4, 2, 4, 6, 6, 2, 4, 6])
+    }
     let m = Machine.shared
     /// A texture whose numbers are all different, with three levels.
     private func texture(_ type: MTLTextureType, _ format: MTLPixelFormat = .rgba32Float) -> any MTLTexture {

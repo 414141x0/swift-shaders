@@ -84,6 +84,15 @@ extension Memory {
         return m
     }
 }
+extension Memory {
+    /// The same for those who have made sure that there is room.
+    package func square<T: HostFraction>(_ i: uint, _ row: uint, _ isTransposed: Bool) -> SIMDGroupMatrix<T> {
+        SIMDGroupMatrix(.call, address(i, T.shaderType), .none, row.node.isKnown ? .none : row.node, x: Int(row.node.bits.x), y: isTransposed ? 1 : 0, function: .matrixLoad)
+    }
+    package func setSquare<T: HostFraction>(_ m: SIMDGroupMatrix<T>, _ i: uint, _ row: uint, _ isTransposed: Bool) {
+        Recording.add(.call, .nothing, m.node, address(i, T.shaderType), row.node.isKnown ? .none : row.node, x: Int(row.node.bits.x), y: isTransposed ? 1 : 0, function: .matrixStore)
+    }
+}
 extension Reads where T: HostFraction {
     /// The matrix that starts at `i` and whose rows are `row` numbers apart, or the one that it is with rows and columns exchanged. It is zero if there is no room for one.
     public func matrix(at i: uint, row: uint, transposed: Bool = false) -> SIMDGroupMatrix<T> { memory.matrix(i, row, transposed) }

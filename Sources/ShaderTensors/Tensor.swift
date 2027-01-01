@@ -24,8 +24,10 @@ public struct TensorOf<Access: TensorAccess, T: HostNumber, let rank: Int>: Shad
     let memory: Memory
     /// How many there are of each index, and how far one is from the next in memory.
     public let shape: [uint], strides: [uint]
+    /// How many there are of each index at least, where that was made sure of.
+    private let least: [Int]
 
-    init(memory m: Memory, shape: [uint], strides: [uint]) { memory = m; self.shape = shape; self.strides = strides }
+    init(memory m: Memory, shape: [uint], strides: [uint], least: [Int] = []) { memory = m; self.shape = shape; self.strides = strides; self.least = least }
     /// The memory, `rank` numbers for the shape, and the distances of all indices but the last, which is 1.
     public init(from inputs: some ShaderInputs) {
         precondition(rank >= 1 && rank <= 8, "a tensor has one to eight indices")
@@ -33,11 +35,23 @@ public struct TensorOf<Access: TensorAccess, T: HostNumber, let rank: Int>: Shad
         memory = inputs.buffer(kind, T.shaderType, T.shaderType.byteCount, each: isWriting ? 1 : 0)
         shape = (0..<rank).map { _ in inputs.value() }
         strides = (1..<max(rank, 1)).map { _ in inputs.value() } + [1]
+        least = []
     }
     /// The same with a shape that is known while the shader is written down. The host has to keep to it.
     public func known(shape s: [Int]) -> Self {
         precondition(s.count == rank, "each index has its number")
         return Self(memory: memory, shape: s.map { uint($0) }, strides: s.indices.map { i in uint(s[(i + 1)...].reduce(1, *)) })
+    }
+
+    /// Does something with it if it has at least so many of each index. There, matrices are read and written without asking each time whether there is room for them.
+    ///
+    ///     a.ifAtLeast([8, 8]) { a in For((0..<a.shape[1]).by(8)) { k in sum.add(a.matrix(at: top, k), times: …) } }
+    public func ifAtLeast(_ n: [Int], _ body: (Self) -> Void) {
+        precondition(n.count == rank && n.allSatisfy { $0 >= 1 }, "each index has its number")
+        If(zip(shape, n).reduce(true as bool) { $0 && $1.0 >= uint($1.1) }) {
+            // These are there only in here, and so is what is made of them.
+            body(Self(memory: memory, shape: zip(shape, n).map { max($0, uint($1)) }, strides: strides, least: n))
+        }
     }
 
     /// How many numbers there are.
@@ -79,9 +93,37 @@ extension TensorOf where Access == TensorReading, rank == 4 {
     public subscript(i: uint, j: uint, k: uint, l: uint) -> Value<T> { self[at: [i, j, k, l]] }
     public subscript(i: uint) -> Tensor<T, 3> { let p = part(i); return Tensor<T, 3>(memory: p.0, shape: p.1, strides: p.2) }
 }
+
+// MARK: Matrices
+
+extension TensorOf where T: HostFraction {
+    /// Does something with eight by eight numbers of the last two indices. They are moved back if they would lead over the edge, and nothing is done if there are fewer.
+    private func square(_ i: [uint], _ body: (uint) -> Void) {
+        precondition(i.count == rank && rank >= 2, "a matrix is where its first number is")
+        let size = (0..<rank).map { $0 < rank - 2 ? 1 : 8 }
+        func inside(_ t: Self) { body(t.place((0..<rank).map { min(i[$0], t.shape[$0] - uint(size[$0])) })) }
+        if zip(least, size).allSatisfy({ $0 >= $1 }) && least.count == rank { inside(self) } else { ifAtLeast(size, inside) }
+    }
+    fileprivate func matrixThere(_ i: [uint], _ isTransposed: Bool) -> SIMDGroupMatrix<T> {
+        @Local var m = SIMDGroupMatrix<T>()
+        square(i) { m = memory.square($0, strides[rank - 2], isTransposed) }
+        return m
+    }
+    fileprivate func setMatrixThere(_ m: SIMDGroupMatrix<T>, _ i: [uint], _ isTransposed: Bool) { square(i) { memory.setSquare(m, $0, strides[rank - 2], isTransposed) } }
+}
+extension TensorOf where Access == TensorReading, T: HostFraction {
+    /// Eight by eight numbers of the last two indices, for the threads of a SIMD group. It is moved back where it would lead over the edge, and zero if there are fewer.
+    /// - Parameters:
+    ///   - i: Where its first number is.
+    ///   - transposed: Whether the last index goes from row to row.
+    public func matrix(at i: [uint], transposed: Bool = false) -> SIMDGroupMatrix<T> { matrixThere(i, transposed) }
+}
 extension TensorOf where Access == TensorReading, rank == 2, T: HostFraction {
-    /// Eight by eight numbers, for the threads of a SIMD group. It is zero if there is no room for them.
-    public func matrix(at i: uint, _ j: uint, transposed: Bool = false) -> SIMDGroupMatrix<T> { Reads<T>(memory: memory).matrix(at: place([i, j]), row: strides[0], transposed: transposed) }
+    public func matrix(at i: uint, _ j: uint, transposed: Bool = false) -> SIMDGroupMatrix<T> { matrixThere([i, j], transposed) }
+}
+extension TensorOf where Access == TensorSharing, T: HostFraction {
+    public func matrix(at i: [uint], transposed: Bool = false) -> SIMDGroupMatrix<T> { matrixThere(i, transposed) }
+    public func setMatrix(_ m: SIMDGroupMatrix<T>, at i: [uint], transposed: Bool = false) { setMatrixThere(m, i, transposed) }
 }
 
 // MARK: To write
@@ -128,6 +170,6 @@ extension TensorOf where Access == TensorSharing, rank == 4 {
     public subscript(i: uint) -> MutableTensor<T, 3> { let p = part(i); return MutableTensor<T, 3>(memory: p.0, shape: p.1, strides: p.2) }
 }
 extension TensorOf where Access == TensorSharing, rank == 2, T: HostFraction {
-    public func matrix(at i: uint, _ j: uint, transposed: Bool = false) -> SIMDGroupMatrix<T> { Shares<T>(memory: memory).matrix(at: place([i, j]), row: strides[0], transposed: transposed) }
-    public func setMatrix(_ m: SIMDGroupMatrix<T>, at i: uint, _ j: uint, transposed: Bool = false) { Shares<T>(memory: memory).setMatrix(m, at: place([i, j]), row: strides[0], transposed: transposed) }
+    public func matrix(at i: uint, _ j: uint, transposed: Bool = false) -> SIMDGroupMatrix<T> { matrixThere([i, j], transposed) }
+    public func setMatrix(_ m: SIMDGroupMatrix<T>, at i: uint, _ j: uint, transposed: Bool = false) { setMatrixThere(m, [i, j], transposed) }
 }

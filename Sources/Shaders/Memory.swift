@@ -20,6 +20,8 @@ extension Value where T == UInt32 {
     /// The last one there is. If there are none, the host has made room for one.
     private let total: uint, last: uint
     private var start: uint?
+    /// Whether other groups see what is written here while they run.
+    var isCoherent = false
 
     package init(pointer: Node, count: uint, stride: Int, number: Int = 0) { self.pointer = pointer; self.count = count; self.stride = stride; self.number = number; total = count; last = count.node.isKnown ? uint(UInt32(truncatingIfNeeded: max(count.node.bits.x, 1) - 1)) : max(count, 1) - 1 }
 
@@ -68,8 +70,8 @@ extension Value where T == UInt32 {
     package func from(_ i: uint) -> Memory { var m = self; m.start = start.map { $0 + i } ?? i; m.count = select(i < count, count - i, 0); return m }
 }
 
-private func loaded<V: ShaderValue>(_ p: Node) -> V { V(.load, p) }
-private func store<V: ShaderValue>(_ x: V, at p: Node) { Recording.add(.store, .nothing, p, x.node) }
+private func loaded<V: ShaderValue>(_ p: Node, _ isCoherent: Bool = false) -> V { V(.load, p, x: isCoherent ? 1 : 0) }
+private func store<V: ShaderValue>(_ x: V, at p: Node, _ isCoherent: Bool = false) { Recording.add(.store, .nothing, p, x.node, x: isCoherent ? 1 : 0) }
 
 /// What a shader gets from the host and only reads.
 public struct Reads<T>: Sendable {
@@ -134,9 +136,12 @@ public struct Shares<T>: Sendable {
 }
 extension Shares where T: HostValue {
     public subscript(i: uint) -> T.Shader {
-        get { loaded(memory.address(i, T.shaderType)) }
-        nonmutating set { store(newValue, at: memory.address(i, T.shaderType)) }
+        get { loaded(memory.address(i, T.shaderType), memory.isCoherent) }
+        nonmutating set { store(newValue, at: memory.address(i, T.shaderType), memory.isCoherent) }
     }
+    /// The same memory for groups that talk to each other while they run: with a ``fence(_:_:_:)`` between them, one sees what the other has written. Otherwise a core may keep it for itself
+    /// until the job is done. It costs a way to the memory that all cores share, so use it for that alone.
+    public var coherent: Shares { var m = memory; m.isCoherent = m.pointer.type.space == .device; return Shares(memory: m) }
     public subscript<I: HostInteger>(i: Value<I>) -> T.Shader { @_disfavoredOverload get { self[uint(i)] } nonmutating set { self[uint(i)] = newValue } }
 }
 extension Shares where T: HostNumber {

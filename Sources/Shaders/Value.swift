@@ -199,8 +199,12 @@ extension Value where T: HostNumber {
     @inlinable public init(_ x: Double) { self.init(number: x) }
 }
 extension FractionValue {
+    /// The same number in every lane, for functions that are for numbers and vectors alike.
+    @inlinable public init(every x: Double) { self.init(number: x) }
     public static var pi: Self { Self(number: .pi) }
     public static var infinity: Self { Self(number: .infinity) }
+    /// The largest number that isn't infinite. Unless a shader is `precise`, the driver may take for granted that there is nothing infinite, so start here when looking for the smallest.
+    public static var greatestFiniteMagnitude: Self { Self(number: shaderType.scalar == .half ? 65504 : shaderType.scalar == .bfloat ? 0x1.FEp127 : Double(Float.greatestFiniteMagnitude)) }
 }
 extension Value: ExpressibleByIntegerLiteral where T: HostNumber { @inlinable public init(integerLiteral x: Int) { self.init(whole: x) } }
 extension Value: ExpressibleByFloatLiteral where T: HostFraction { @inlinable public init(floatLiteral x: Double) { self.init(number: x) } }

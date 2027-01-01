@@ -75,6 +75,8 @@ struct Lowering {
     /// What is at a pointer. It is a multiple of `alignment`, or of its own size.
     mutating func load(_ t: ValueType, _ p: Value, _ m: inout Module, alignment: Int = 0) -> Value { make(20, [.back(p), .number(m.type(t)), .number(log2(alignment > 0 ? alignment : t.byteCount) + 1), .number(0)]) }
     mutating func store(_ x: Value, _ t: ValueType, at p: Value, alignment: Int = 0) { put(44, [.back(p), .back(x), .number(log2(alignment > 0 ? alignment : t.byteCount) + 1), .number(0)]) }
+    /// What the functions are called that go past what a core keeps.
+    static func coherent(_ t: ValueType) -> String { suffix(t) + ".p1" + suffix(t).dropFirst() }
     /// Room for one value of this thread.
     mutating func room(_ t: Int, alignment: Int, _ m: inout Module) -> Value { make(19, [.number(t), .number(m.type(.uint)), .value(m.int(1)), .number(log2(alignment) + 1 | 1 << 6)]) }
     /// The same number in each lane.
@@ -140,7 +142,11 @@ struct Lowering {
         case .load:
             // A handle is where the pointer only says that there are bytes.
             let p = value(i.a, &m)
+            if i.x == 1 { return call(m.declared(key(i, type(i.a)) | 1 << 40, .changes, m.type(t), [m.type(type(i.a))]) { "air.load.device_coherent" + Lowering.coherent(t) }, [p]) }
             return load(t, t.form == .number ? p : cast(11, p, m.pointer(to: m.type(t), type(i.a).space)), &m, alignment: Int(i.y))
+        case .store where i.x == 1:
+            let t = type(i.b)
+            return call(m.declared(key(i, type(i.a)) | 1 << 40, .changes, m.type(.nothing), [m.type(t), m.type(type(i.a))]) { "air.store.device_coherent" + Lowering.coherent(t) }, [value(i.b, &m), value(i.a, &m)], makesValue: false)
         case .store: store(value(i.b, &m), type(i.b), at: value(i.a, &m), alignment: Int(i.y)); return values[0]
         case .atomic: return atomic(i, &m)
         case .room:

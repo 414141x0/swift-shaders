@@ -20,6 +20,21 @@ private struct Thing: BitwiseCopyable { var place: SIMD2<Float>, kind: UInt16, c
         let empty = try Machine.shared.run(s, threads: 1, [floats([]), floats([]), number(1000)])
         #expect(empty[0].allSatisfy { $0 == 0 })
     }
+    /// What other groups see at once goes through other functions, and does the same.
+    @Test func coherentMemory() throws {
+        let s = Shader.kernel("coherent") { p in
+            let a = p.shares(uint.self).coherent, b = p.shares(float4.self).coherent, room = groupRoom(uint.self, count: 4).coherent
+            a[p.index] = a[p.index] + 5
+            fence(.device, .sequential, .device)
+            b[p.index] = b[p.index] * float(a[p.index])
+            room[0 as uint] = 3
+            a[p.index] += room[0 as uint]
+        }
+        #expect(s.program.instructions.count { ($0.op == .load || $0.op == .store) && $0.x == 1 } == 7)
+        let out = try Machine.shared.run(s, threads: 2, [.buffer([1, 2]), floats([1, 2, 3, 4, 5, 6, 7, 8])])
+        #expect(out[0][0..<2] == [9, 10])
+        #expect(out[1].floats == [6, 12, 18, 24, 35, 42, 49, 56])
+    }
     /// Where one can tell that an index isn't too large, nobody checks it.
     @Test func whatIsKnownIsNotChecked() throws {
         func checks(_ body: @escaping @Sendable (KernelInputs, Shares<Float>) -> Void) -> Int {

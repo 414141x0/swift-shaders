@@ -51,7 +51,7 @@ extension Lowering {
         return field(found, 0)
     }
 
-    /// Reads or writes one pixel. The operands are the place, the side, the layer, the level or the sample, and the colour.
+    /// Reads or writes one pixel; if there is a second part, past what a core keeps. The operands are the place, the side, the layer, the level or the sample, and the colour.
     mutating func pixel(_ i: Instruction, _ m: inout Module) -> Value {
         let texture = type(i.a), shape = texture.shape, u = m.type(.uint), (_, at, beside) = places(shape), isRead = i.op == .readTexture
         let t = isRead && shape.isDepth ? ValueType(.float) : ValueType(texture.scalar, 4), suffix = (isRead && t.scalar.isFloat ? "" : Lowering.sign(t)) + Lowering.suffix(t)
@@ -64,7 +64,7 @@ extension Lowering {
         if !isRead { all.add(m.type(t), value(operand(i, 4), &m)) } else if let beside, shape.form != .line, !shape.hasSamples { all.add(m.type(beside), m.zero(beside)) }
         all.add(u, value(operand(i, 3), &m))
         all.add(u, m.int(Int(texture.access.rawValue)))
-        let k = key(i, texture), name = shape.name
+        let isShared = i.b != .none, k = key(i, texture) | (isShared ? 1 << 40 : 0), name = shape.name + (isShared ? ".device_coherent" : "")
         if isRead { return field(call(m.declared(k, .reads, answer(t, &m), all.types) { "air.read_" + name + suffix }, all.values), 0) }
         return call(m.declared(k, .writes, m.type(.nothing), all.types) { "air.write_" + name + (t.scalar.isFloat ? Lowering.suffix(t) : suffix) }, all.values, makesValue: false)
     }

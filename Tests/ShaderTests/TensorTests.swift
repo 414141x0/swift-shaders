@@ -68,4 +68,29 @@ import Testing
         let out = try Machine.shared.run(s, threads: 3, tensor((0..<18).map(Float.init), [3, 6]) + tensor([Float](repeating: -1, count: 15), [3, 5]))[1].floats
         #expect(out == [-1, 0, 2, 4, -1, -1, 14, 16, 18, -1, -1, 28, 30, 32, -1])
     }
+    /// Matrices stay within their tensor, and if it is large enough, nobody asks inside of the loop.
+    @Test func largeEnough() throws {
+        func sum(_ isAsked: Bool) -> Shader {
+            .kernel("squares", group: 32) { p in
+                let a = Tensor<Float, 2>(from: p), out = MutableTensor<Float, 2>(from: p)
+                func go(_ a: Tensor<Float, 2>) {
+                    @Local var s = float8x8()
+                    For((0..<a.shape[1]).by(8)) { k in s.add(a.matrix(at: 4, k), times: float8x8(diagonal: 1)) }
+                    out.setMatrix(s, at: 0, 0)
+                }
+                if isAsked { go(a) } else { a.ifAtLeast([8, 8], go) }
+            }
+        }
+        func least(_ s: Shader) -> Int { s.program.instructions.count { $0.op == .call && $0.function == .min } }
+        #expect(least(sum(true)) == least(sum(false)))
+        // Ten rows of twelve: the matrix at row 4 is moved back to row 2, and the one at column 8 to column 4.
+        let a = (0..<120).map(Float.init), n: [UInt32] = [10, 12, 12]
+        let right = (0..<64).map { i in let at = (i / 8 + 2) * 12 + i % 8; return a[at] + a[at + 4] }
+        for isAsked in [true, false] {
+            let out = try Machine.shared.run(sum(isAsked), threads: 32, group: 32, [floats(a), number(n[0]), number(n[1]), number(n[2]), floats([Float](repeating: 0, count: 64)), number(8), number(8), number(8)])
+            #expect(out[1].floats == right)
+        }
+        let none = try Machine.shared.run(sum(false), threads: 32, group: 32, [floats(a), number(5), number(24), number(24), floats([Float](repeating: 3, count: 64)), number(8), number(8), number(8)])
+        #expect(none[1].floats == [Float](repeating: 3, count: 64))
+    }
 }

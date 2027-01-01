@@ -95,4 +95,18 @@ private let samples: [Float] = (0..<64).map { Float($0) * 0.37 - 9.3 } + [0, 1, 
         ]
         for i in 0..<16 { for k in 0..<4 { #expect(abs(out[i * 4 + k] - want[i][k]) < 1e-3, "\(i), \(k): \(out[i * 4 + k]), not \(want[i][k])") } }
     }
+    /// Lanes can be set by name and by number, several at once, and answers of several lanes go together.
+    @Test func lanesAndAnswers() throws {
+        let s = Shader.kernel("lanes") { p in
+            let out = p.writes(float4.self, each: 3)
+            @Local var v = float4(1, 2, 3, 4)
+            var w = v
+            w.x = 10; w[3, 1] = float2(20, 30); w[p.index + 2] = 40
+            out[p.own, 0] = w
+            let isLarge = v > 2, isOdd = float4(1, 0, 1, 0) == 1
+            out[p.own, 1] = select(isLarge & isOdd, v, -v) + select(isLarge | isOdd, float4(repeating: 100), float4(repeating: 0))
+            out[p.own, 2] = select(!isLarge, float4(every: 7), v)
+        }
+        #expect(try Machine.shared.run(s, threads: 1, [floats([Float](repeating: 0, count: 12))])[0].floats == [10, 30, 40, 20, 99, -2, 103, 96, 7, 7, 3, 4])
+    }
 }
