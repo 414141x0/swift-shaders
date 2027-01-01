@@ -74,6 +74,14 @@ extension Vector {
         // A shuffle takes two of the same width.
         return Vector(order, of: node, Vector(n == 2 ? 0x1010 : 0x2210, of: v).node)
     }
+    private static func order(_ lanes: [Int]) -> Int {
+        lanes.indices.reduce(0) { o, i in precondition(lanes[i] >= 0 && lanes[i] < count, "there is no such lane"); return o | lanes[i] << (4 * i) }
+    }
+    /// Any lanes in any order: `v[1, 2, 3, 0]`. The usual ones have names.
+    public subscript(a: Int, b: Int) -> Two { Two(Self.order([a, b]), of: node) }
+    public subscript(a: Int, b: Int, c: Int) -> Three { Three(Self.order([a, b, c]), of: node) }
+    public subscript(a: Int, b: Int, c: Int, d: Int) -> Vector<SIMD4<T.Scalar>> { Vector<SIMD4<T.Scalar>>(Self.order([a, b, c, d]), of: node) }
+
     public var xy: Two { get { Two(0x10, of: node) } set { self = with(newValue.node, from: 0) } }
     public var yx: Two { Two(0x01, of: node) }
     public var xx: Two { Two(0x00, of: node) }
