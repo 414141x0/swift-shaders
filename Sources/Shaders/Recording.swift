@@ -8,8 +8,8 @@ import Sync
 public struct Node: Sendable {
     var ref = Ref.none, recording: UInt32 = 0
     let type: ValueType
-    var bits = SIMD4<UInt32>.zero
-    @usableFromInline init(known type: ValueType, _ bits: SIMD4<UInt32>) { self.type = type; self.bits = bits }
+    var bits = SIMD4<UInt64>.zero
+    @usableFromInline init(known type: ValueType, _ bits: SIMD4<UInt64>) { self.type = type; self.bits = bits }
     fileprivate init(_ r: Ref, _ type: ValueType, _ recording: UInt32) { ref = r; self.type = type; self.recording = recording }
     @usableFromInline static var none: Node { Node(known: .nothing, .zero) }
     var isKnown: Bool { ref == Ref.none }
@@ -61,7 +61,7 @@ enum Recording {
         }
     }
     @discardableResult static func add(_ op: Op, _ type: ValueType, _ a: Node = .none, _ b: Node = .none, _ c: Node = .none, x: Int = 0, y: Int = 0, function: Function = .sin) -> Node {
-        if let known = folded(op, type, a, b, c) { return known }
+        if let known = folded(op, type, a, b, c, function) { return known }
         return state.withLock { s in
             guard s.recorder != nil else { preconditionFailure("values of a shader can only be used while the shader is written down") }
             let (i, j, k) = (ref(a, &s), ref(b, &s), ref(c, &s))
@@ -75,4 +75,12 @@ enum Recording {
             return Node(s.recorder!.add(op, type, i, j, k, many: rest), type, s.serial)
         }
     }
+}
+
+/// Nothing in it is computed in another order than it is written, and what isn't a number stays so: for sums that keep what was lost, or for questions about ∞.
+/// Everywhere else the GPU may change the order, unless the whole shader is `precise`.
+public func precisely<R>(_ body: () -> R) -> R {
+    let before = Recording.with { r in let b = r.isPrecise; r.isPrecise = true; return b }
+    defer { Recording.with { $0.isPrecise = before } }
+    return body()
 }

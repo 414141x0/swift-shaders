@@ -2,13 +2,13 @@
 // What is in memory: buffers of the host, and rooms of a thread or of a group of threads.
 // An index never leads out of them. If it is too large, it is that of the last one.
 
-import ShaderIR
+public import ShaderIR
 
 extension Value where T == UInt32 {
     /// The largest that it can be, as far as one can tell.
-    var largest: UInt32 { node.isKnown ? node.bits.x : Recording.with { $0.largest(node.ref) } }
+    var largest: UInt32 { node.isKnown ? UInt32(truncatingIfNeeded: node.bits.x) : Recording.with { $0.largest(node.ref) } }
     /// Itself, or `last` if it is more than that. It costs nothing where one can tell that it isn't.
-    func upTo(_ last: uint) -> uint { last.node.isKnown && largest <= last.node.bits.x ? self : min(self, last) }
+    func upTo(_ last: uint) -> uint { last.node.isKnown && UInt64(largest) <= last.node.bits.x ? self : min(self, last) }
 }
 
 /// Some memory, and how much there is of it.
@@ -21,7 +21,7 @@ extension Value where T == UInt32 {
     private let total: uint, last: uint
     private var start: uint?
 
-    init(pointer: Node, count: uint, stride: Int, number: Int = 0) { self.pointer = pointer; self.count = count; self.stride = stride; self.number = number; total = count; last = count.node.isKnown ? uint(max(count.node.bits.x, 1) - 1) : max(count, 1) - 1 }
+    init(pointer: Node, count: uint, stride: Int, number: Int = 0) { self.pointer = pointer; self.count = count; self.stride = stride; self.number = number; total = count; last = count.node.isKnown ? uint(UInt32(truncatingIfNeeded: max(count.node.bits.x, 1) - 1)) : max(count, 1) - 1 }
 
     /// Where one of them is, or a part of it that is `offset` bytes behind its beginning.
     func address(_ i: uint, _ type: ValueType, offset: Int = 0) -> Node {
@@ -35,15 +35,17 @@ extension Value where T == UInt32 {
         If(i >= total) {
             let p = Recording.node(.pointer(to: .uint, in: .device)) { $0.input(.report, .pointer(to: .uint, in: .device)) }
             func word(_ n: Int) -> Node { Recording.add(.address, p.type, p, y: 4 * n) }
-            If(Atomic<UInt32>(pointer: p).exchange(1) == 0) { for (n, x) in [uint(number), i, total].enumerated() { Recording.add(.store, .nothing, word(n + 1), x.node) } }
+            If(Atomic<UInt32>(.memory(p)).exchange(1) == 0) { for (n, x) in [uint(number), i, total].enumerated() { Recording.add(.store, .nothing, word(n + 1), x.node) } }
         }
     }
     /// The same with values of another size.
     func bound(stride n: Int) -> Memory {
         if n == stride { return self }
         let all = count * uint(stride) / uint(n)
-        return start.map { Memory(pointer: Recording.add(.address, pointer.type, pointer, $0.node, x: stride), count: all, stride: n) } ?? Memory(pointer: pointer, count: all, stride: n, number: number)
+        return start != nil ? Memory(pointer: address(0, pointer.type.pointee), count: all, stride: n) : Memory(pointer: pointer, count: all, stride: n, number: number)
     }
+    /// The same with nothing left out in front.
+    var whole: Memory { start == nil ? self : Memory(pointer: address(0, pointer.type.pointee), count: count, stride: stride) }
     /// What is behind `i`, as if nothing were before it.
     func from(_ i: uint) -> Memory { var m = self; m.start = start.map { $0 + i } ?? i; m.count = select(i < count, count - i, 0); return m }
 }
@@ -98,9 +100,9 @@ extension Shares where T: HostValue {
     }
     public subscript<I: HostInteger>(i: Value<I>) -> T.Shader { @_disfavoredOverload get { self[uint(i)] } nonmutating set { self[uint(i)] = newValue } }
 }
-extension Shares where T: HostInteger {
+extension Shares where T: HostAtomic {
     /// One that several threads can change at once without losing anything.
-    public func atomic(_ i: uint) -> Atomic<T> { Atomic(pointer: memory.address(i, T.shaderType)) }
+    public func atomic(_ i: uint) -> Atomic<T> { Atomic(.memory(memory.address(i, T.shaderType))) }
 }
 
 /// Where a thread is, as a place that no other thread has.
@@ -151,30 +153,60 @@ extension Reads {
 
 // MARK: Atomics
 
-public struct Atomic<T: HostInteger>: Sendable {
-    let pointer: Node
-    private func change(_ k: AtomicKind, _ x: Value<T> = 0, _ expected: Node = .none) -> Value<T> { Value(.atomic, pointer, x.node, expected, x: Int(k.rawValue)) }
-    public func load() -> Value<T> { change(.load) }
-    public func store(_ x: Value<T>) { Recording.add(.atomic, .nothing, pointer, x.node, x: Int(AtomicKind.store.rawValue)) }
-    /// Each of these gives what was there before.
-    @discardableResult public func add(_ x: Value<T>) -> Value<T> { change(.add, x) }
-    @discardableResult public func subtract(_ x: Value<T>) -> Value<T> { change(.subtract, x) }
-    @discardableResult public func min(_ x: Value<T>) -> Value<T> { change(.min, x) }
-    @discardableResult public func max(_ x: Value<T>) -> Value<T> { change(.max, x) }
-    @discardableResult public func and(_ x: Value<T>) -> Value<T> { change(.and, x) }
-    @discardableResult public func or(_ x: Value<T>) -> Value<T> { change(.or, x) }
-    @discardableResult public func xor(_ x: Value<T>) -> Value<T> { change(.xor, x) }
-    @discardableResult public func exchange(_ x: Value<T>) -> Value<T> { change(.exchange, x) }
+/// What several threads can change at once: whole numbers and floats of 32 bits, and whole numbers of 64 bits, of which only the least or the largest can be kept.
+public protocol HostAtomic: HostNumberProtocol {}
+public protocol HostAtomicWord: HostAtomic {}
+extension Int32: HostAtomicWord {}
+extension UInt32: HostAtomicWord {}
+extension Float: HostAtomicWord {}
+extension UInt64: HostAtomic {}
+
+/// A place in memory that several threads can change at once without losing anything. Each change gives what was there before.
+public struct Atomic<T: HostScalar>: Sendable {
+    enum Place { case memory(Node), pixel(Node, Node, Node, Node) }
+    let place: Place
+    init(_ p: Place) { place = p }
+    fileprivate func change(_ k: AtomicKind, _ x: Node = .none, _ expected: Node = .none, type: ValueType = T.shaderType) -> Node {
+        switch place {
+        case .memory(let p): Recording.add(.atomic, type, p, x, expected, x: Int(k.rawValue))
+        case .pixel(let t, let pixel, let side, let layer): Recording.add(.textureAtomic, type, t, uint(UInt32(k.rawValue)).node, many: [pixel, side, layer, x, expected])
+        }
+    }
+}
+extension Atomic where T: HostAtomicWord {
+    public func load() -> Value<T> { Value(node: change(.load)) }
+    public func store(_ x: Value<T>) { _ = change(.store, x.node, type: .nothing) }
+    @discardableResult public func exchange(_ x: Value<T>) -> Value<T> { Value(node: change(.exchange, x.node)) }
+    @discardableResult public func add(_ x: Value<T>) -> Value<T> { Value(node: change(.add, x.node)) }
+    @discardableResult public func subtract(_ x: Value<T>) -> Value<T> { Value(node: change(.subtract, x.node)) }
+}
+extension Atomic where T: HostAtomicWord & FixedWidthInteger {
     /// Writes `x` if `expected` is there, and may fail now and then even so. It was written if the result is what was expected.
-    public func exchange(_ x: Value<T>, ifItIs expected: Value<T>) -> Value<T> { change(.compareExchange, x, expected.node) }
+    public func exchange(_ x: Value<T>, ifItIs expected: Value<T>) -> Value<T> { Value(node: change(.compareExchange, x.node, expected.node)) }
+    @discardableResult public func min(_ x: Value<T>) -> Value<T> { Value(node: change(.min, x.node)) }
+    @discardableResult public func max(_ x: Value<T>) -> Value<T> { Value(node: change(.max, x.node)) }
+    @discardableResult public func and(_ x: Value<T>) -> Value<T> { Value(node: change(.and, x.node)) }
+    @discardableResult public func or(_ x: Value<T>) -> Value<T> { Value(node: change(.or, x.node)) }
+    @discardableResult public func xor(_ x: Value<T>) -> Value<T> { Value(node: change(.xor, x.node)) }
+}
+extension Atomic where T == UInt64 {
+    /// Keeps the smaller one of both, or the larger one, without saying what was there. That is enough to find the nearest of many things, with its number in the lower half.
+    public func keepLeast(_ x: ulong) { _ = change(.min, x.node, type: .nothing) }
+    public func keepMost(_ x: ulong) { _ = change(.max, x.node, type: .nothing) }
 }
 
+/// Says what other threads may count on: what this one has written before it is there for those who see something that it wrote behind it, and the other way round.
+/// It doesn't wait for anybody.
+/// - Parameter reach: Who counts on it. Those of other groups need `.device`.
+public func fence(_ memory: BarrierMemory = .device, _ order: Order = .sequential, _ reach: Reach = .device) { Recording.add(.fence, .nothing, x: memory.rawValue, y: Int(order.rawValue | reach.rawValue << 3)) }
 /// Waits until all threads of the group, or of the SIMD group, have come there. Then all see what was written.
 public func barrier(_ memory: BarrierMemory = .group, ofSIMDGroup: Bool = false) { Recording.add(.barrier, .nothing, x: memory.rawValue, y: ofSIMDGroup ? 1 : 0) }
 public struct BarrierMemory: OptionSet, Sendable {
     public var rawValue: Int
     public init(rawValue: Int) { self.rawValue = rawValue }
     public static let device = BarrierMemory(rawValue: 1), group = BarrierMemory(rawValue: 2), textures = BarrierMemory(rawValue: 4)
+    /// What each pixel keeps on its tile, and what an object shader hands on.
+    public static let tile = BarrierMemory(rawValue: 8), payload = BarrierMemory(rawValue: 16)
 }
 
 // MARK: Rooms

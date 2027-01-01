@@ -58,7 +58,7 @@ extension Program {
             }
             guard answers.count > 2 else { continue }
             let start = operands.count
-            var known: [UInt32] = []
+            var known: [UInt64] = []
             operands.append(Ref(rawValue: otherwise))
             // The first one who says that it is theirs gets it.
             for (answer, label) in answers where !known.contains(constants[answer.index].bits.x) {

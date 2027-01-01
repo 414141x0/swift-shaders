@@ -16,6 +16,7 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
     // Memory.
     /// `a` + `b` · `x` + `y` bytes.
     case address
+    /// `y` is what the place is a multiple of, if that is less than the size. `b` of `load` is whoever writes there before, if nobody else needs it.
     case load, store
     /// `x` is an `AtomicKind`; `a` a pointer, `b` the operand, `c` what a comparison expects.
     case atomic
@@ -26,11 +27,38 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
     /// The texture or sampler of field `x`, or number `a` of those that it has.
     case handle
     // Textures. `a` is the texture; `x` and `y` say where the other operands are. `b` of `sample` is a `Look`, and `c` what a depth is compared with.
-    case sample, readTexture, writeTexture, textureSize
+    case sample, readTexture, writeTexture
+    /// `x` is a `TextureFact`. `b` is a level, or a sampler, and `c` the place where that one looks.
+    case textureFact
+    /// One number of a pixel that many threads can change. `x` and `y` say where the place, the layer, the operand and what is expected are, `b` is an `AtomicKind`.
+    case textureAtomic
+    /// What was written to the texture `a` can be read by the same thread from here on.
+    case textureFence
+    // Rays. `a` is a scene, or what came of one.
+    /// What the ray hits first. `b` is a known `RayRules`; the operands are where the ray begins, its direction, the nearest and the farthest place, a mask and a time.
+    case trace
+    /// The same, but the program decides what counts as a hit: `step` goes to the next candidate and says if there is one, `answer` takes it (`x` is a `RayAnswer`, `b` the distance).
+    case search, step, answer
+    /// `x` is a `RayFact`; `y` is 0 for what was hit in the end, 1 for the candidate.
+    case rayFact
+    /// How many there are in a scene.
+    case sceneCount
+    // Functions that the GPU chooses.
+    /// Function `b` of the table `a`, with the operands. `c` says for each of its types what it is.
+    case invoke
+    // Pixels on their tile.
+    /// Where pixel `a` is in the memory of the tile. `b` is which of its samples.
+    case tilePixel
+    /// Colour `x` of pixel `a` and its sample `b`, without leaving the tile.
+    case readTarget, writeTarget
+    /// What the corners gave (`a`), at another place in the pixel: `x` is a `Spot`, `b` says more; from 4 on, it is that of a corner.
+    case interpolate
     // Meshes. Says `b` of corner or triangle `a`; `x` is a `MeshPart`, `y` which of its values. The other one is a pointer to what is handed on.
     case setMesh, payload
     // Threads.
     case barrier, discard
+    /// Nothing moves across it. `x` is which memory, `y` an `Order` and, times 8, a `Reach`.
+    case fence
     // Blocks. `x` is a label; a branch goes to `x` if `a`, else to `y`.
     case block, jump, branch, leave, phi
     /// Goes where the number `a` says. The operands are the label for all others, and then each number with its label. `Program.gatherChoices` makes it of branches.
@@ -38,41 +66,113 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
 
     /// Whether it does something besides making a value.
     @inlinable public var hasEffect: Bool {
-        switch self { case .store, .atomic, .writeTexture, .setMesh, .barrier, .discard, .block, .jump, .branch, .choose, .leave: true; default: false }
+        switch self { case .store, .atomic, .writeTexture, .textureAtomic, .textureFence, .search, .step, .answer, .invoke, .writeTarget, .setMesh, .barrier, .fence, .discard, .block, .jump, .branch, .choose, .leave: true; default: false }
     }
-    @inlinable public var takesMany: Bool { self == .phi || self == .leave || self == .sample || self == .readTexture || self == .writeTexture }
+    @inlinable public var takesMany: Bool { switch self { case .phi, .leave, .sample, .readTexture, .writeTexture, .textureAtomic, .trace, .search, .invoke: true; default: false } }
 }
 
 public enum Function: UInt8, BitwiseCopyable, Sendable {
     // Of numbers with a fraction. The first ones have a fast form.
     case sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh, exp, exp2, exp10, log, log2, log10, pow, powr
-    case sqrt, rsqrt, floor, ceil, round, rint, trunc, fract, abs, min, max, clamp, saturate, fmod, ldexp
+    case sqrt, rsqrt, floor, ceil, round, rint, trunc, fract, abs, min, max, clamp, saturate, fmod
+    case asinh, acosh, atanh, sinpi, cospi, tanpi, min3, max3, median3
+    /// Scales by a power of two. `sincos` also writes the cosine to the pointer `b`.
+    case ldexp, sincos
+    /// `frexp` also writes the exponent to the pointer `b`.
+    case frexp, ilogb, nextafter
     case sign, fma, dot, mix
     // Of whole numbers.
     case popcount, clz, ctz, reverseBits, multiplyHigh, rotate, extractBits
-    case packUnorm4x8, unpackUnorm4x8, packSnorm4x8, unpackSnorm4x8
+    case absDifference, addSaturated, subtractSaturated, halfSum, halfSumUp, multiplyHighAdd, multiplyAddSaturated, multiply24, multiplyAdd24
+    /// Several numbers in few bits. The types say how wide the numbers are, `Packing` in which form.
+    case pack, unpack
     case any, all
     // How a value changes from one pixel to the next.
     case dfdx, dfdy, fwidth
     // Of all threads of a SIMD group, or of the four of a square.
-    case simdSum, simdProduct, simdMin, simdMax, simdAnd, simdOr, simdXor, simdPrefixSum, simdPrefixSumInclusive, simdBroadcast, simdBroadcastFirst, simdShuffle, simdShuffleDown, simdShuffleUp
-    case simdAny, simdAll, simdBallot, quadBroadcast, quadSum
+    case simdSum, simdProduct, simdMin, simdMax, simdAnd, simdOr, simdXor, simdPrefixSum, simdPrefixSumInclusive, simdPrefixProduct, simdPrefixProductInclusive
+    case simdBroadcast, simdBroadcastFirst, simdShuffle, simdShuffleDown, simdShuffleUp, simdRotateDown, simdRotateUp, simdShuffleXor
+    /// Also takes what comes in from beside the group.
+    case simdFillDown, simdFillUp
+    case simdAny, simdAll, simdIsFirst, simdIsHelper, simdBallot, simdActive
+    case quadSum, quadProduct, quadMin, quadMax, quadAnd, quadOr, quadXor, quadPrefixSum, quadPrefixSumInclusive, quadPrefixProduct, quadPrefixProductInclusive
+    case quadBroadcast, quadBroadcastFirst, quadShuffle, quadShuffleDown, quadShuffleUp, quadRotateDown, quadRotateUp, quadShuffleXor
+    case quadFillDown, quadFillUp
+    case quadAny, quadAll, quadIsFirst, quadIsHelper, quadBallot, quadActive
     // Matrices of a SIMD group.
     case matrixLoad, matrixStore, matrixFill, matrixMultiply, matrixMultiplyAdd
     /// Whether the threads have to come to it together.
     @inlinable public var isOfMany: Bool { rawValue >= Function.dfdx.rawValue }
     @inlinable public var hasEffect: Bool { self == .matrixStore }
+    /// Whether it also writes to memory of its thread.
+    @inlinable public var writesAside: Bool { self == .sincos || self == .frexp }
 }
+
+/// How several numbers are in few bits: from 0 to 1 or from −1 to 1, and how many bits each has.
+public enum Packing: Int32, CaseIterable, BitwiseCopyable, Sendable { case unorm4x8, snorm4x8, srgb4x8, unorm2x16, snorm2x16, unorm10a2, snorm10a2, unorm565 }
 
 /// How a texture is looked at: which of its levels fits, a certain one, so many more than fits, the one that fits such steps, or four pixels at once.
 public enum Look: UInt32, BitwiseCopyable, Sendable { case fitting, level, bias, steps, gather }
 
-public enum MeshPart: Int32, BitwiseCopyable, Sendable { case position, cornerData, index, triangleData, triangleCount, gridSize }
+public enum MeshPart: Int32, BitwiseCopyable, Sendable { case position, cornerData, index, triangleData, triangleCount, gridSize, clip, pointSize, layer, viewport, isHidden, number }
 
 public enum AtomicKind: Int32, BitwiseCopyable, Sendable { case load, store, exchange, compareExchange, add, subtract, min, max, and, or, xor }
+/// What may move across a fence, and who all see the same there.
+public enum Order: Int32, BitwiseCopyable, Sendable { case relaxed = 0, acquire = 2, release, acquireRelease, sequential }
+public enum Reach: Int32, BitwiseCopyable, Sendable { case thread, group, device, simdGroup = 4 }
+
+public enum TextureFact: Int32, BitwiseCopyable, Sendable { case width, height, depth, layers, levels, samples, isMissing, level, levelUnclamped }
+/// Where in a pixel a value is wanted.
+public enum Spot: Int32, BitwiseCopyable, Sendable { case center, centroid, offset, sample }
+
+/// How a ray is followed.
+public struct RayRules: Equatable, BitwiseCopyable, Sendable {
+    public enum Side: UInt32, BitwiseCopyable, Sendable { case none, front, back }
+    public enum Opacity: UInt32, BitwiseCopyable, Sendable { case asBuilt, opaque, open }
+    public struct Kinds: OptionSet, BitwiseCopyable, Sendable {
+        public var rawValue: UInt32
+        @inlinable public init(rawValue: UInt32) { self.rawValue = rawValue }
+        @inlinable public static var triangles: Self { Self(rawValue: 1) }
+        @inlinable public static var boxes: Self { Self(rawValue: 2) }
+        @inlinable public static var curves: Self { Self(rawValue: 4) }
+    }
+    /// Whether the front of a triangle is where its corners go against the clock, and which side isn't seen.
+    public var isFrontCounterclockwise = false, unseenSide = Side.none
+    /// What can be in the scene, which makes it quicker, and what of it isn't seen.
+    public var has: Kinds = [.triangles, .boxes], unseen: Kinds = []
+    /// What isn't seen of what was built as opaque or open, and what everything counts as.
+    public var unseenOpacity = Opacity.asBuilt, opacity = Opacity.asBuilt
+    /// Whether anything ends the ray, and whether nothing in the scene was moved from where it was built.
+    public var endsAnywhere = false, isInPlace = false
+    public var hasTime = false
+    @inlinable public init() {}
+    @inlinable public var bits: UInt32 {
+        let sides = (isFrontCounterclockwise ? 1 : 0) | unseenSide.rawValue << 1 | has.rawValue << 3 | unseen.rawValue << 6
+        return sides | unseenOpacity.rawValue << 9 | opacity.rawValue << 11 | (endsAnywhere ? 1 << 13 : 0) | (isInPlace ? 1 << 14 : 0) | (hasTime ? 1 << 15 : 0)
+    }
+    @inlinable public init(bits b: UInt32) {
+        isFrontCounterclockwise = b & 1 != 0; unseenSide = Side(rawValue: b >> 1 & 3) ?? .none
+        has = Kinds(rawValue: b >> 3 & 7); unseen = Kinds(rawValue: b >> 6 & 7)
+        unseenOpacity = Opacity(rawValue: b >> 9 & 3) ?? .asBuilt; opacity = Opacity(rawValue: b >> 11 & 3) ?? .asBuilt
+        endsAnywhere = b & 1 << 13 != 0; isInPlace = b & 1 << 14 != 0; hasTime = b & 1 << 15 != 0
+    }
+}
+/// What can be asked about a hit. What nobody asks for isn't worked out.
+public enum RayFact: Int32, BitwiseCopyable, Sendable {
+    case kind, distance, primitive, geometry, data, instance, label, place, isFront
+    /// The columns of two matrices.
+    case toObject0, toObject1, toObject2, toObject3, toWorld0, toWorld1, toWorld2, toWorld3
+    case alongCurve, origin, direction
+    /// Whether a box that is a candidate is open.
+    case isOpen
+}
+public enum RayAnswer: Int32, BitwiseCopyable, Sendable { case triangle, curve, box, stop }
 
 public struct Instruction: BitwiseCopyable, Sendable {
-    public var op: Op, function: Function, type: ValueType
+    public var op: Op, function: Function
+    /// Whether nothing may be computed in another order here, even if it may elsewhere.
+    public var isPrecise = false
+    public var type: ValueType
     public var a: Ref, b: Ref, c: Ref
     /// What is known. Of those that take many operands: where the first is in `Program.operands`, and how many there are.
     public var x: Int32, y: Int32
@@ -83,39 +183,78 @@ public struct Instruction: BitwiseCopyable, Sendable {
 }
 
 /// What a program is for.
-public enum Stage: UInt8, Sendable { case kernel, vertex, fragment, object, mesh }
+public enum Stage: UInt8, Sendable {
+    case kernel, vertex, fragment, object, mesh
+    /// One that other programs call, and that the GPU chooses.
+    case function
+}
 
 /// What a stage gets from the GPU, or from the stage before it.
 public enum Input: Equatable, Sendable {
-    case threadPosition, groupPosition, positionInGroup, indexInGroup, gridSize, groupSize, simdLane, simdIndex, simdWidth
-    case vertex, instance
+    case threadPosition, groupPosition, positionInGroup, indexInGroup, gridSize, groupSize, groupCount, simdLane, simdIndex, simdWidth, simdCount, quadLane, quadIndex
+    case vertex, instance, firstVertex, firstInstance
+    /// Which of several views it is for, and how many there are.
+    case view, viewCount
     /// Where the pixel is, in its middle.
     case position
     case frontFacing, pointCoordinate, sampleIndex
+    /// How near it is to each corner, which triangle it is, which samples of the pixel it covers, and where it is drawn.
+    case barycentric(Spot), primitive, coverage, layer, viewport
+    /// What an earlier shader left in the memory of the pixel: value `n` of it.
+    case ofTile(Int)
     /// What the corners gave, by number, and what a mesh shader gave for the whole triangle.
     case varying(Int, Blend), ofTriangle(Int)
     /// What is in target `n` already.
     case target(Int)
+    /// Number `n` of what a function is given.
+    case parameter(Int)
     /// Where to tell of an index that there isn't: four numbers in a buffer of the host, which are 0 before. The first is 1 afterwards. Then come the number of the array,
     /// from 1 on, the index, and how much there is.
     case report
 }
 
-public enum Output: Equatable, Sendable { case position, pointSize, varying(Int), target(Int), depth }
+public enum Output: Equatable, Sendable {
+    case position, pointSize, varying(Int)
+    /// How far the corner is on the side that is seen, where it is drawn, and by which view.
+    case clip(Int), layer, viewport
+    /// Whether a triangle of a mesh shader is left out, and what the pixels take for its number.
+    case isHidden, number
+    case target(Int)
+    /// The other colour of target 0, by which its blending can go.
+    case blend
+    case depth(DepthHint), coverage, stencil
+    /// Value `n` of what stays in the memory of the pixel.
+    case ofTile(Int)
+    /// What a function gives.
+    case result
+}
+/// What a shader promises about the depth that it gives: that it is never nearer, or never farther, than that of the triangle. So more can be left out before it runs.
+public enum DepthHint: UInt8, Sendable { case any, farther, nearer }
 
 /// How a value of three vertices becomes one of a pixel.
-public enum Blend: UInt8, Sendable { case smooth, straight, flat }
+public struct Blend: Equatable, Sendable {
+    public enum Way: UInt8, Sendable {
+        /// As it would be seen in space, as it would be on the screen, and that of the first corner.
+        case smooth, straight, flat
+    }
+    public var way: Way, spot: Spot
+    /// Whether the shader says by itself where in the pixel it wants it.
+    public var isOpen: Bool
+    public init(_ way: Way, _ spot: Spot = .center, isOpen: Bool = false) { self.way = way; self.spot = spot; self.isOpen = isOpen }
+    public static let smooth = Blend(.smooth), straight = Blend(.straight), flat = Blend(.flat)
+}
 
 /// What is in the struct of all arguments. After the pointer of each buffer there is a field that says how much is in it, in 32 bits.
 public struct Field: Equatable, Sendable {
-    public enum Kind: UInt8, Sendable { case reads, writes, value, texture, sampler }
+    public enum Kind: UInt8, Sendable { case reads, writes, value, texture, sampler, scene, functions }
     public var kind: Kind, type: ValueType, offset: Int
     /// How many there are, and how far one is from the next in the memory that a buffer's pointer points to.
     public var count: Int, stride: Int
     /// How many values each thread writes at its own place; 0 if it writes anywhere.
     public var each: Int
-    /// Whether it is a texture or a sampler, which a program only knows by a number.
-    public var isHandle: Bool { kind == .texture || kind == .sampler }
+    /// Whether it is something that a program only knows by a number, and whether simulators bind it by itself.
+    public var isHandle: Bool { kind != .reads && kind != .writes && kind != .value }
+    public var isBound: Bool { kind == .texture || kind == .sampler }
     public init(kind: Kind, type: ValueType, offset: Int, count: Int = 1, stride: Int = 0, each: Int = 0) { (self.kind, self.type, self.offset, self.count, self.stride, self.each) = (kind, type, offset, count, stride, each) }
 }
 
@@ -137,12 +276,36 @@ public struct Program: Sendable {
     public var isPrecise = false
     /// What a mesh shader makes at most, and what each corner and each triangle has besides its place.
     public struct Mesh: Equatable, Sendable {
-        public var corners: Int, triangles: Int, cornerData: [ValueType], triangleData: [ValueType]
-        public init(corners: Int, triangles: Int, cornerData: [ValueType], triangleData: [ValueType]) { (self.corners, self.triangles, self.cornerData, self.triangleData) = (corners, triangles, cornerData, triangleData) }
+        /// How many corners each of its parts has: 1 for points, 2 for lines and 3 for triangles.
+        public var corners: Int, triangles: Int, each: Int, cornerData: [ValueType], triangleData: [ValueType]
+        /// What else there is of each corner and of each triangle.
+        public var cornerOthers: [Output] = [], triangleOthers: [Output] = []
+        public init(corners: Int, triangles: Int, each: Int = 3, cornerData: [ValueType], triangleData: [ValueType]) { (self.corners, self.triangles, self.each, self.cornerData, self.triangleData) = (corners, triangles, each, cornerData, triangleData) }
     }
     public var mesh: Mesh?
-    /// How much an object shader hands to its mesh shaders.
-    public var payloadBytes = 0
+    /// How much an object shader hands to its mesh shaders, and how many groups of them it starts at most.
+    public var payloadBytes = 0, mostMeshGroups = 0
+    /// What each pixel keeps on its tile: the types, and where each is. A kernel that has it runs once for each tile.
+    public struct Tile: Equatable, Sendable {
+        public var types: [ValueType], offsets: [Int], byteCount: Int
+        public init(_ types: [ValueType]) {
+            self.types = types
+            offsets = []
+            var end = 0, largest = 1
+            for t in types { let n = t.byteCount; end = (end + n - 1) / n * n; offsets.append(end); end += n; largest = max(largest, n) }
+            byteCount = (end + largest - 1) / largest * largest
+        }
+        public var alignment: Int { types.map { $0.byteCount }.max() ?? 1 }
+    }
+    public var tile: Tile?
+    /// The colours that a kernel for tiles reads and writes, by the number of their target.
+    public var tileTargets: [Int: ValueType] = [:]
+    /// Whether the kernel runs for each tile of a picture that is being drawn.
+    public var isForTiles: Bool { stage == .kernel && (tile != nil || !tileTargets.isEmpty) }
+    /// Whether the same numbers give the same place of a corner in every shader, and whether pixels that are hidden are left out before the shader runs, even if it does more than paint.
+    public var isInvariant = false, testsFirst = false
+    /// Whether two pixels at the same place wait for each other before they touch what the fragment shader reads and writes.
+    public var isOrdered = false
 
     @inlinable public func type(of r: Ref) -> ValueType { r.isConstant ? constants[r.index].type : r.isInstruction ? instructions[r.index].type : .nothing }
 }

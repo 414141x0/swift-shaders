@@ -38,7 +38,7 @@ public enum AIR {
             func tag(_ name: String, _ bytes: [UInt8]) { tags.append(contentsOf: name.utf8); tags.append(bytes.count, size: 2); tags.append(contentsOf: bytes) }
             func numbers(_ xs: [Int], size: Int) -> [UInt8] { var b: [UInt8] = []; for x in xs { b.append(x, size: size) }; return b }
             tag("NAME", Array(p.name.utf8) + [0])
-            let stage: UInt8 = switch p.stage { case .vertex: 0; case .fragment: 1; case .kernel: 2; case .mesh: 7; case .object: 8 }
+            let stage: UInt8 = switch p.stage { case .vertex: 0; case .fragment: 1; case .kernel: 2; case .function: 4; case .mesh: 7; case .object: 8 }
             tag("TYPE", [stage])
             tag("HASH", fingerprint(bitcode))
             // Where its parts are in the three sections behind this list. The first two have eight bytes for each program.
@@ -67,22 +67,10 @@ public enum AIR {
     static func bitcode(_ p: Program, for platform: Platform, _ isBound: Bool) -> [UInt8] {
         var m = Module()
         let u = m.type(.uint)
-        // The parameters: what the GPU gives, then the struct of all arguments.
-        var parameters = p.inputs.map { m.type($0.1) }
-        if !p.fields.isEmpty {
-            let fields = p.fields.map { f in let t = m.type(isBound && f.isHandle ? ValueType(.uint64) : f.type); return f.count == 1 ? t : m.array(of: t, f.count) }
-            let all = m.structure(fields, packed: false)
-            parameters.append(m.pointer(to: all, .constant))
-            if isBound { for f in p.fields where f.isHandle { let t = m.type(f.type); parameters.append(f.count == 1 ? t : m.copied(m.array(of: t, f.count), parameter: parameters.count)) } }
-        }
-        if p.stage == .mesh || p.stage == .object {
-            parameters.append(p.stage == .mesh ? m.meshHandle() : m.gridHandle())
-            if p.payloadBytes > 0 { parameters.append(m.pointer(to: m.structure([m.array(of: m.type(ValueType(.uint32, 4)), (p.payloadBytes + 15) / 16)], packed: false), .payload)) }
-        }
-        let type = m.function(Lowering.resultType(p, &m), parameters), function = m.define(p.name, type: type)
-        var lowering = Lowering(p, isBound: isBound)
+        let signature = Signature(p, isBound: isBound), type = signature.type(of: p, isBound: isBound, &m), function = m.define(p.name, type: type)
+        var lowering = Lowering(p, signature, isBound: isBound)
         let body = lowering.lower(into: &m)
-        describe(p, .value(m.pointer(to: type, .thread), function), isBound, &m)
+        m.describe(p, signature, .value(m.pointer(to: type, .thread), function))
 
         let pair = m.array(of: u, 2)
         let flags: [(Int, String, Int)] = [(1, "wchar_size", 4), (7, "frame-pointer", 2), (7, "air.max_device_buffers", 31), (7, "air.max_constant_buffers", 31), (7, "air.max_threadgroup_buffers", 31), (7, "air.max_textures", 128), (7, "air.max_read_write_textures", 8), (7, "air.max_samplers", 16)]
@@ -99,112 +87,6 @@ public enum AIR {
         out += written
         while out.count & 15 != 0 { out.append(0) }
         return out
-    }
-
-    /// Says what the parameters and results of a program are.
-    static func describe(_ p: Program, _ function: Part, _ isBound: Bool, _ m: inout Module) {
-        let results = p.outputs.map { output, type -> Int in
-            let rest: [Part] = [.text("air.arg_type_name"), .text(name(type)), .text("air.arg_name"), .text("")]
-            switch output {
-            case .position: return m.node([.text("air.position")] + rest)
-            case .pointSize: return m.node([.text("air.point_size")] + rest)
-            case .varying(let n): return m.node([.text("air.vertex_output"), .text("user(v\(n))")] + rest)
-            case .target(let n): return m.node([.text("air.render_target"), .number(n), .number(0)] + rest)
-            case .depth: return m.node([.text("air.depth"), .text("air.depth_qualifier"), .text("air.any")] + rest)
-            }
-        }
-        var inputs: [Int] = []
-        for (i, (input, type)) in p.inputs.enumerated() {
-            let what: [String] = switch input {
-            case .threadPosition: ["thread_position_in_grid"]
-            case .groupPosition: ["threadgroup_position_in_grid"]
-            case .positionInGroup: ["thread_position_in_threadgroup"]
-            case .indexInGroup: ["thread_index_in_threadgroup"]
-            case .gridSize: ["threads_per_grid"]
-            case .groupSize: ["threads_per_threadgroup"]
-            case .simdLane: ["thread_index_in_simdgroup"]
-            case .simdIndex: ["simdgroup_index_in_threadgroup"]
-            case .simdWidth: ["threads_per_simdgroup"]
-            case .vertex: ["vertex_id"]
-            case .instance: ["instance_id"]
-            case .position: ["position", "center", "no_perspective"]
-            case .frontFacing: ["front_facing"]
-            case .pointCoordinate: ["point_coord"]
-            case .sampleIndex: ["sample_id"]
-            case .varying(let n, let blend): ["fragment_input", "user(v\(n))"] + (blend == .flat ? ["flat"] : blend == .smooth ? ["center", "perspective"] : ["center", "no_perspective"])
-            case .ofTriangle(let n): ["fragment_input", "user(p\(n))", "flat"]
-            case .target: ["render_target"]
-            case .report: ["buffer", "location_index"]
-            }
-            var parts: [Part] = [.number(i)] + what.map { .text($0.utf8.last == 0x29 ? $0 : "air." + $0) }
-            if input == .report { parts += [.number(1), .number(1), .text("air.read_write"), .text("air.address_space"), .number(1), .text("air.arg_type_size"), .number(4), .text("air.arg_type_align_size"), .number(4)] }
-            if case .target(let n) = input { parts.append(.number(n)) }
-            inputs.append(m.node(parts + [.text("air.arg_type_name"), .text(name(type)), .text("air.arg_name"), .text("")]))
-        }
-        if !p.fields.isEmpty {
-            // The struct, field by field; behind it how much is in each buffer.
-            var parts: [Part] = [], place = 0
-            func field(_ f: Field) {
-                let what: [Part] = switch f.kind {
-                case .reads, .writes: [.text("air.buffer")]
-                case .texture: [.text("air.texture")]
-                case .sampler: [.text("air.sampler")]
-                case .value: [.text("air.indirect_constant")]
-                }
-                var info = [.number(parts.count / 7)] + what + [.text("air.location_index"), .number(place), .number(1)]
-                let type = name(f.type)
-                switch f.kind {
-                case .reads, .writes: info += [.text(f.kind == .reads ? "air.read" : "air.read_write"), .text("air.address_space"), .number(1), .text("air.arg_type_size"), .number(f.stride), .text("air.arg_type_align_size"), .number(f.type.pointee.byteCount)]
-                case .texture: info.append(.text(access(f.type)))
-                default: break
-                }
-                info += [.text("air.arg_type_name"), .text(type), .text("air.arg_name"), .text("")]
-                parts += [.number(f.offset), .number(f.type.byteCount), .number(f.count == 1 ? 0 : f.count), .text(type), .text(""), .text("air.indirect_argument"), .node(m.node(info))]
-                place += f.count
-            }
-            for f in p.fields { field(isBound && f.isHandle ? Field(kind: .value, type: ValueType(.uint64), offset: f.offset, count: f.count) : f) }
-            let size = p.hostBytes
-            inputs.append(m.node([.number(p.inputs.count), .text("air.indirect_buffer"), .text("air.buffer_size"), .number(size), .text("air.location_index"), .number(0), .number(1), .text("air.read"), .text("air.address_space"), .number(2), .text("air.struct_type_info"), .node(m.node(parts)), .text("air.arg_type_size"), .number(size), .text("air.arg_type_align_size"), .number(16), .text("air.arg_type_name"), .text("Arguments"), .text("air.arg_name"), .text("arguments")]))
-            var textures = 0, samplers = 0
-            if isBound {
-                for f in p.fields where f.isHandle {
-                    let isTexture = f.kind == .texture
-                    let what: [Part] = [.number(inputs.count), .text(isTexture ? "air.texture" : "air.sampler"), .text("air.location_index"), .number(isTexture ? textures : samplers), .number(f.count)]
-                    inputs.append(m.node(what + (isTexture ? [.text(access(f.type))] : []) + [.text("air.arg_type_name"), .text(f.count == 1 ? name(f.type) : "array<\(name(f.type)), \(f.count)>"), .text("air.arg_name"), .text("")]))
-                    if isTexture { textures += f.count } else { samplers += f.count }
-                }
-            }
-        }
-        if p.stage == .mesh || p.stage == .object {
-            if let mesh = p.mesh {
-                func data(_ all: [ValueType], _ what: String, _ letter: String) -> [Part] {
-                    all.enumerated().map { i, t in .node(m.node([.text(what), .number(i), .text("user(\(letter)\(i))"), .text("air.arg_type_name"), .text(name(t)), .text("air.arg_name"), .text("")])) }
-                }
-                let place = m.node([.text("air.position"), .text("air.arg_type_name"), .text("float4"), .text("air.arg_name"), .text("")])
-                let corner = m.node([.node(place)] + data(mesh.cornerData, "air.mesh_vertex_data", "v")), triangle = m.node(data(mesh.triangleData, "air.mesh_primitive_data", "p"))
-                let info = m.node([.text("air.mesh_type_info"), .node(corner), .node(triangle), .number(mesh.corners), .number(mesh.triangles), .text("air.triangle")])
-                inputs.append(m.node([.number(inputs.count), .text("air.mesh"), .node(info), .text("air.arg_type_name"), .text("mesh<Corner, \(mesh.triangleData.isEmpty ? "void" : "Triangle"), \(mesh.corners), \(mesh.triangles), triangle>"), .text("air.arg_name"), .text("mesh")]))
-            } else { inputs.append(m.node([.number(inputs.count), .text("air.mesh_grid_properties"), .text("air.arg_type_name"), .text("mesh_grid_properties"), .text("air.arg_name"), .text("grid")])) }
-            if p.payloadBytes > 0 {
-                let n = (p.payloadBytes + 15) / 16, info = m.node([.number(0), .number(16), .number(n), .text("uint4"), .text("all")])
-                inputs.append(m.node([.number(inputs.count), .text("air.payload"), .text("air.struct_type_info"), .node(info), .text("air.arg_type_size"), .number(n * 16), .text("air.arg_type_align_size"), .number(16), .text("air.arg_type_name"), .text("Payload"), .text("air.arg_name"), .text("payload")]))
-            }
-        }
-        let list = switch p.stage { case .kernel: "air.kernel"; case .vertex: "air.vertex"; case .fragment: "air.fragment"; case .object: "air.object"; case .mesh: "air.mesh" }
-        m.name(list, [m.node([function, .node(m.node(results.map { .node($0) })), .node(m.node(inputs.map { .node($0) }))] + (p.group > 0 ? [.node(m.node([.text("air.max_work_group_size"), .number(p.group)]))] : []))])
-    }
-
-    static func access(_ t: ValueType) -> String { ["air.sample", "air.read", "air.write", "air.read_write"][Int(t.access.rawValue)] }
-    /// What Metal calls a type.
-    static func name(_ t: ValueType) -> String {
-        let number = switch t.scalar { case .bool: "bool"; case .int8: "char"; case .uint8: "uchar"; case .int16: "short"; case .uint16: "ushort"; case .int32: "int"; case .uint32: "uint"; case .int64: "long"; case .uint64: "ulong"; case .half: "half"; case .float: "float" }
-        switch t.form {
-        case .texture:
-            let shape = switch t.shape { case .flat: "texture2d"; case .layers: "texture2d_array"; case .cube: "texturecube"; case .volume: "texture3d"; case .depth: "depth2d" }
-            return shape + "<" + number + ", " + ["sample", "read", "write", "read_write"][Int(t.access.rawValue)] + ">"
-        case .sampler: return "sampler"
-        default: return t.lanes == 1 ? number : number + "\(t.lanes)"
-        }
     }
 
     /// 32 bytes that are another for another program: the driver remembers what it compiled by them.

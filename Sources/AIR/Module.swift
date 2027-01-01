@@ -51,21 +51,29 @@ struct Module {
                 case .int32, .uint32: m.type(7, [32])
                 case .int64, .uint64: m.type(7, [64])
                 case .half: m.type(10, [])
+                case .bfloat: m.type(23, [])
                 case .float: m.type(3, [])
                 }
                 return t.lanes == 1 ? one : m.type(12, [Int(t.lanes), one])
             case .pointer: return m.pointer(to: m.type(t.pointee), t.space)
             case .texture:
-                let name = switch t.shape { case .flat: "struct._texture_2d_t"; case .layers: "struct._texture_2d_array_t"; case .cube: "struct._texture_cube_t"; case .volume: "struct._texture_3d_t"; case .depth: "struct._depth_2d_t" }
-                return m.type(8, [m.opaque(name, UInt64(t.shape.rawValue)), 1])
-            case .sampler: return m.type(8, [m.opaque("struct._sampler_t", 9), 2])
+                return m.type(8, [m.opaque("struct._\(t.shape.name)_t", UInt64(t.shape.rawValue)), 1])
+            case .scene: return m.type(8, [m.opaque(t.detail == 0 ? "struct._primitive_acceleration_structure_t" : "struct._instance_acceleration_structure_t", 64 + UInt64(t.detail)), 1])
+            case .search: return m.type(8, [m.opaque("struct._intersection_query_t", 66), 0])
+            case .functions: return m.type(8, [m.opaque("struct._visible_function_table_t", 67), 1])
+            case .between: return m.type(8, [t.detail == 0 ? m.opaque("struct._interpolant_t", 68) : m.opaque("struct._vertex_value_t", 73), 1])
+            case .hit: preconditionFailure("what a ray has hit has the type that the questions about it ask for")
+            case .sampler: return m.type(8, [m.opaque("struct._sampler_t", 69), 2])
             case .matrix: return m.type(12, [64, m.type(t.lane)])
             }
         }
     }
     /// What a mesh shader makes, and how many of them an object shader wants.
-    mutating func meshHandle() -> Int { type(8, [opaque("struct._mesh_t", 10), 7]) }
-    mutating func gridHandle() -> Int { type(8, [opaque("struct._mesh_grid_properties_t", 11), 3]) }
+    mutating func tableOfHits() -> Int { type(8, [opaque("struct._intersection_function_table_t", 72), 1]) }
+    mutating func meshHandle() -> Int { type(8, [opaque("struct._mesh_t", 70), 7]) }
+    mutating func gridHandle() -> Int { type(8, [opaque("struct._mesh_grid_properties_t", 71), 3]) }
+    /// The pixels of a tile, which come wrapped in a struct.
+    mutating func pixelHandle() -> Int { structure([type(8, [opaque("struct._imageblock_t", 74), 4])], packed: false) }
     private mutating func opaque(_ name: String, _ n: UInt64) -> Int { remembered(1 << 40 | n) { $0.type(6, [0], name: name) } }
     mutating func pointer(to t: Int, _ space: Space) -> Int { type(8, [t, space.number]) }
     mutating func array(of t: Int, _ count: Int) -> Int { type(11, [count, t]) }
@@ -75,7 +83,7 @@ struct Module {
     // MARK: Constants
 
     private var constants: [(type: Int, code: Int, operands: [Operand])] = [], numbers: [NumberKey: Int] = [:]
-    private struct NumberKey: Hashable { var type: UInt32, bits: SIMD4<UInt32> }
+    private struct NumberKey: Hashable { var type: UInt32, bits: SIMD4<UInt64> }
 
     private mutating func constant(_ type: Int, _ code: Int, _ operands: [Operand]) -> Value { constants.append((type, code, operands)); return Value(.constant, constants.count - 1) }
     mutating func constant(_ c: Constant) -> Value {
@@ -88,12 +96,12 @@ struct Module {
         } else if scalar == .bool {
             let lanes = (0..<Int(c.type.lanes)).map { Operand.value(constant(Constant(.bool, [c.bits[$0], 0, 0, 0]))) }
             v = constant(t, 7, lanes)
-        } else { v = constant(t, 22, (0..<Int(c.type.lanes)).map { .number(Int(c.bits[$0])) }) }
+        } else { v = constant(t, 22, (0..<Int(c.type.lanes)).map { .number(Int(truncatingIfNeeded: c.bits[$0])) }) }
         numbers[key] = v.index
         return v
     }
     mutating func int(_ x: Int) -> Value { constant(.uint(UInt32(truncatingIfNeeded: x))) }
-    mutating func wide(_ x: Int) -> Value { let b = UInt64(truncatingIfNeeded: x); return constant(Constant(ValueType(.int64), [UInt32(truncatingIfNeeded: b), UInt32(truncatingIfNeeded: b >> 32), 0, 0])) }
+    mutating func wide(_ x: Int) -> Value { constant(Constant(ValueType(.int64), [UInt64(bitPattern: Int64(x)), 0, 0, 0])) }
     mutating func pair(_ x: Int, _ y: Int) -> Value { pair(of: type(ValueType(.int64, 2)), x, y) }
     mutating func pair(of t: Int, _ x: Int, _ y: Int) -> Value { constant(t, 22, [.number(x), .number(y)]) }
     mutating func flag(_ x: Bool) -> Value { constant(Constant(.bool, [x ? 1 : 0, 0, 0, 0])) }
@@ -125,17 +133,17 @@ struct Module {
         globals.append((type, space, start, isConstant, alignment, name))
         return Value(.global, globals.count - 1)
     }
-    /// A sampler that is known, as its 64 bits say it.
-    mutating func sampler(_ bits: UInt64) -> Value {
-        if let s = samplers.first(where: { $0.bits == bits }) { return s.value }
+    /// A sampler that is known, as its bits say it.
+    mutating func sampler(_ bits: UInt64, _ more: UInt64) -> Value {
+        if let s = samplers.first(where: { $0.bits == [bits, more] }) { return s.value }
         let pair = array(of: type(ValueType(.int64)), 2), t = pointer(to: pair, .constant)
-        let start = constant(pair, 22, [.number(Int(truncatingIfNeeded: bits)), .number(0)])
+        let start = constant(pair, 22, [.number(Int(truncatingIfNeeded: bits)), .number(Int(truncatingIfNeeded: more))])
         let g = global(pair, .constant, start: start, isConstant: true, alignment: 8, name: "__air_sampler_state.\(samplers.count)")
         let value = constant(type(.sampler), 11, [.number(11), .number(t), .value(g)])
-        samplers.append((bits, value, node([.text("air.sampler_state"), .value(t, g)])))
+        samplers.append(([bits, more], value, node([.text("air.sampler_state"), .value(t, g)])))
         return value
     }
-    private var samplers: [(bits: UInt64, value: Value, node: Int)] = []
+    private var samplers: [(bits: SIMD2<UInt64>, value: Value, node: Int)] = []
 
     // MARK: Metadata
 
@@ -248,8 +256,13 @@ struct Module {
 /// The instructions of one function.
 struct Body { var records: [Record] = [], parameterCount = 0, blockCount = 0 }
 
+extension TextureShape {
+    /// What the GPU's functions call it.
+    var name: String { (isDepth ? "depth_" : "texture_") + ["1d", "2d", "cube", "3d"][Int(form.rawValue)] + (hasSamples ? "_ms" : "") + (isLayered ? "_array" : "") }
+}
+
 extension Space {
-    var number: Int { switch self { case .thread: 0; case .device: 1; case .constant: 2; case .group: 3; case .payload: 6 } }
+    var number: Int { switch self { case .thread: 0; case .device: 1; case .constant: 2; case .group: 3; case .tile: 4; case .payload: 6 } }
 }
 
 func log2(_ x: Int) -> Int { x.trailingZeroBitCount }
@@ -261,8 +274,8 @@ extension Constant {
         case .bool: bits.x == 0 ? 0 : -1
         case .int8, .uint8: Int64(Int8(truncatingIfNeeded: bits.x))
         case .int16, .uint16: Int64(Int16(truncatingIfNeeded: bits.x))
-        case .int64, .uint64: Int64(bitPattern: wide)
-        default: Int64(Int32(bitPattern: bits.x))
+        case .int64, .uint64: Int64(bitPattern: bits.x)
+        default: Int64(Int32(truncatingIfNeeded: bits.x))
         }
     }
 }

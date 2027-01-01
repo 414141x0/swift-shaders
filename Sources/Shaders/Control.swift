@@ -78,7 +78,7 @@ public func For<T>(_ steps: Steps<T>, _ body: (Value<T>) -> Void) {
     let end = steps.end.node, isWhole = T.shaderType == .uint && end.isKnown && end.bits.x > 0
     repeated(while: { i < steps.end }) {
         let now = i
-        if isWhole { Recording.with { $0.limit(now.node.ref, to: end.bits.x - 1) } }
+        if isWhole { Recording.with { $0.limit(now.node.ref, to: UInt32(truncatingIfNeeded: end.bits.x - 1)) } }
         body(now)
     } next: { i += steps.step }
 }

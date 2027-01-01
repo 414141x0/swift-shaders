@@ -7,7 +7,7 @@ extension ShaderValue {
     /// Lanes of `a`, and from 8 on of `b`, in an order of four bits each.
     fileprivate init(_ order: Int, of a: Node, _ b: Node? = nil) {
         if a.isKnown, b?.isKnown ?? true {
-            var bits = SIMD4<UInt32>.zero
+            var bits = SIMD4<UInt64>.zero
             for i in 0..<Int(Self.shaderType.lanes) { let n = order >> (4 * i) & 15; bits[i] = n < 8 ? a.bits[n] : (b ?? a).bits[n - 8] }
             self.init(node: Node(known: Self.shaderType, bits))
         } else { self.init(.shuffle, a, b ?? .none, x: order) }
@@ -23,7 +23,7 @@ extension VectorValue {
     }
     init(lanes: [Single]) {
         precondition(lanes.count == Self.count, "a vector has as many lanes as its type says")
-        var bits = SIMD4<UInt32>.zero
+        var bits = SIMD4<UInt64>.zero
         for i in lanes.indices where lanes[i].node.isKnown { bits[i] = lanes[i].node.bits.x }
         self.init(node: Node(known: Self.shaderType, bits))
         for i in lanes.indices where !lanes[i].node.isKnown { self = Self(.insert, node, lanes[i].node, x: i) }

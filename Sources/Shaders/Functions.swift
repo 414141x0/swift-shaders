@@ -1,10 +1,10 @@
 // Shaders/Functions.swift
-// The functions that every GPU has.
+// The functions for numbers with a fraction. Those for whole numbers are in Integers.swift, those of several threads in Groups.swift.
 
 import ShaderIR
 
 extension ShaderValue {
-    fileprivate init(_ f: Function, _ a: Node, _ b: Node = .none, _ c: Node = .none) { self.init(.call, a, b, c, function: f) }
+    init(_ f: Function, _ a: Node, _ b: Node = .none, _ c: Node = .none) { self.init(.call, a, b, c, function: f) }
 }
 
 // MARK: Numbers with a fraction
@@ -41,6 +41,55 @@ public func fract<V: FractionValue>(_ x: V) -> V { V(.fract, x.node) }
 public func fmod<V: FractionValue>(_ x: V, _ y: V) -> V { V(.fmod, x.node, y.node) }
 public func saturate<V: FractionValue>(_ x: V) -> V { V(.saturate, x.node) }
 public func sign<V: FractionValue>(_ x: V) -> V { V(.sign, x.node) }
+public func asinh<V: FractionValue>(_ x: V) -> V { V(.asinh, x.node) }
+public func acosh<V: FractionValue>(_ x: V) -> V { V(.acosh, x.node) }
+public func atanh<V: FractionValue>(_ x: V) -> V { V(.atanh, x.node) }
+/// The same of x · π, which stays exact for large numbers.
+public func sinpi<V: FractionValue>(_ x: V) -> V { V(.sinpi, x.node) }
+public func cospi<V: FractionValue>(_ x: V) -> V { V(.cospi, x.node) }
+public func tanpi<V: FractionValue>(_ x: V) -> V { V(.tanpi, x.node) }
+/// The sine and the cosine, which cost little more together than one of them.
+public func sincos<V: FractionValue>(_ x: V) -> (sin: V, cos: V) {
+    let room = aside(V.shaderType), sine = V(.sincos, x.node, room)
+    return (sine, V(.load, room, sine.node))
+}
+/// x to the power of y for an x that isn't below zero, which is quicker than `pow`.
+public func powr<V: FractionValue>(_ x: V, _ y: V) -> V { V(.powr, x.node, y.node) }
+/// How much more `x` is than `y`, if it is.
+public func fdim<V: FractionValue>(_ x: V, _ y: V) -> V { max(x - y, V()) }
+/// The whole part, and what is behind the point. Both have the sign of `x`.
+public func modf<V: FractionValue>(_ x: V) -> (whole: V, fraction: V) { let w = trunc(x); return (w, x - w) }
+/// A number from 0.5 to 1, and the power of two that makes `x` of it. `ldexp` puts them together again.
+public func frexp<V: FractionValue>(_ x: V) -> (fraction: V, exponent: V.Whole) {
+    let room = aside(V.Whole.shaderType), f = V(.frexp, x.node, room)
+    return (f, V.Whole(.load, room, f.node))
+}
+public func ldexp<V: FractionValue>(_ x: V, _ exponent: V.Whole) -> V { V(.ldexp, x.node, exponent.node) }
+/// The whole part of the logarithm to the base of two.
+public func ilogb<V: FractionValue>(_ x: V) -> V.Whole { V.Whole(.ilogb, x.node) }
+/// The next number that there is, on the way from `x` to `y`.
+public func nextafter<V: FractionValue>(_ x: V, _ y: V) -> V { V(.nextafter, x.node, y.node) }
+private func aside(_ type: ValueType) -> Node { Recording.add(.room, .pointer(to: type, in: .thread), x: 1) }
+
+/// Whether it isn't a number, whether it is ∞ or −∞, and whether it is neither.
+public func isNaN<V: FractionValue>(_ x: V) -> V.Truth { precisely { x != x } }
+public func isInfinite<V: FractionValue>(_ x: V) -> V.Truth { precisely { abs(x) == V(number: .infinity) } }
+public func isFinite<V: FractionValue>(_ x: V) -> V.Truth { precisely { abs(x) < V(number: .infinity) } }
+/// The number `x` with the sign of `y`. It looks at the bits, so it also tells −0 from 0.
+public func copysign<V: FractionValue>(_ x: V, _ y: V) -> V { V(node: bits(V.shaderType) { t, top in
+    Recording.add(.or, t, Recording.add(.and, t, Recording.add(.reinterpret, t, x.node), Node(every: t, top - 1)), Recording.add(.and, t, Recording.add(.reinterpret, t, y.node), Node(every: t, top)))
+}) }
+/// Whether the sign is a minus, even that of −0.
+public func signbit<V: FractionValue>(_ x: V) -> V.Truth {
+    let t = whole(V.shaderType)
+    return V.Truth(.notEqual, Recording.add(.and, t, Recording.add(.reinterpret, t, x.node), Node(every: t, top(t))), Node(every: t, 0))
+}
+private func whole(_ t: ValueType) -> ValueType { ValueType(t.scalar.byteCount == 2 ? .uint16 : .uint32, Int(t.lanes)) }
+private func top(_ t: ValueType) -> UInt64 { t.scalar.mask / 2 + 1 }
+/// Does something with the bits of numbers of type `t`, and gives them back as such. The second argument is the bit of the sign.
+private func bits(_ t: ValueType, _ body: (ValueType, UInt64) -> Node) -> Node { let w = whole(t); return Recording.add(.reinterpret, t, body(w, top(w))) }
+extension Node { init(every type: ValueType, _ bits: UInt64) { self.init(known: type, SIMD4(repeating: bits)) } }
+
 /// a · b + c, rounded once.
 public func fma<V: FractionValue>(_ a: V, _ b: V, _ c: V) -> V { V(.fma, a.node, b.node, c.node) }
 /// `a` where `t` is 0, `b` where it is 1, and what is in between elsewhere.
@@ -57,6 +106,10 @@ public func abs<V: NumberValue>(_ x: V) -> V { V.shaderType.scalar.isSigned ? V(
 public func min<V: NumberValue>(_ a: V, _ b: V) -> V { V(.min, a.node, b.node) }
 public func max<V: NumberValue>(_ a: V, _ b: V) -> V { V(.max, a.node, b.node) }
 public func clamp<V: NumberValue>(_ x: V, _ low: V, _ high: V) -> V { V(.clamp, x.node, low.node, high.node) }
+/// The least, the one in the middle and the largest of three.
+public func min<V: NumberValue>(_ a: V, _ b: V, _ c: V) -> V { V(.min3, a.node, b.node, c.node) }
+public func median<V: NumberValue>(_ a: V, _ b: V, _ c: V) -> V { V(.median3, a.node, b.node, c.node) }
+public func max<V: NumberValue>(_ a: V, _ b: V, _ c: V) -> V { V(.max3, a.node, b.node, c.node) }
 /// The smallest and the largest number in a vector.
 public func least<V: VectorValue>(_ v: V) -> V.Single { (1..<Int(V.shaderType.lanes)).reduce(v[0]) { min($0, v[$1]) } }
 public func most<V: VectorValue>(_ v: V) -> V.Single { (1..<Int(V.shaderType.lanes)).reduce(v[0]) { max($0, v[$1]) } }
@@ -75,28 +128,21 @@ public func length<V: FractionValue & VectorValue>(_ v: V) -> V.Single where V.S
 public func distance<V: FractionValue & VectorValue>(_ a: V, _ b: V) -> V.Single where V.Single: FractionValue { length(a - b) }
 public func normalize<V: FractionValue & VectorValue>(_ v: V) -> V where V.Single: FractionValue { v * rsqrt(dot(v, v)) }
 public func reflect<V: FractionValue & VectorValue>(_ v: V, _ n: V) -> V where V.Single: FractionValue { v - n * (V.Single(number: 2) * dot(n, v)) }
+/// The square of a length, which needs no root.
+public func lengthSquared<V: FractionValue & VectorValue>(_ v: V) -> V.Single { dot(v, v) }
+public func distanceSquared<V: FractionValue & VectorValue>(_ a: V, _ b: V) -> V.Single { lengthSquared(a - b) }
+/// How light goes on behind a surface. `eta` is how dense the side is that it comes from, divided by how dense the other is. It is zero if none goes through.
+public func refract<V: FractionValue & VectorValue>(_ v: V, _ n: V, eta: V.Single) -> V where V.Single: FractionValue, V.Single.Truth == bool {
+    let c = dot(n, v), one = V.Single(number: 1), k = one - eta * eta * (one - c * c)
+    return select(k < V.Single(), V(), v * eta - n * (eta * c + sqrt(max(k, V.Single()))))
+}
+/// `n`, turned to the side that `v` comes from, as `reference` says.
+public func faceforward<V: FractionValue & VectorValue>(_ n: V, _ v: V, _ reference: V) -> V where V.Single.Truth == bool { select(dot(v, reference) < V.Single(), n, -n) }
 public func cross<S: HostFraction>(_ a: Vector<SIMD3<S>>, _ b: Vector<SIMD3<S>>) -> Vector<SIMD3<S>> {
     Vector<SIMD3<S>>(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
 }
 public func any<Count>(_ v: Flags<Count>) -> bool { bool(.any, v.node) }
 public func all<Count>(_ v: Flags<Count>) -> bool { bool(.all, v.node) }
-
-// MARK: Bits
-
-public func popcount<V: IntegerValue>(_ x: V) -> V { V(.popcount, x.node) }
-/// How many zeros there are above the highest one, and below the lowest.
-public func leadingZeros<V: IntegerValue>(_ x: V) -> V { V(.clz, x.node) }
-public func trailingZeros<V: IntegerValue>(_ x: V) -> V { V(.ctz, x.node) }
-public func reverseBits<V: IntegerValue>(_ x: V) -> V { V(.reverseBits, x.node) }
-/// The upper half of a product.
-public func multiplyHigh<V: IntegerValue>(_ a: V, _ b: V) -> V { V(.multiplyHigh, a.node, b.node) }
-/// Bits that leave at the top come back at the bottom.
-public func rotate<V: IntegerValue>(_ x: V, _ n: V) -> V { V(.rotate, x.node, n.node) }
-/// Four numbers from 0 to 1, or from −1 to 1, in eight bits each.
-public func packUnorm(_ v: float4) -> uint { uint(.packUnorm4x8, v.node) }
-public func packSnorm(_ v: float4) -> uint { uint(.packSnorm4x8, v.node) }
-public func unpackUnorm(_ x: uint) -> float4 { float4(.unpackUnorm4x8, x.node) }
-public func unpackSnorm(_ x: uint) -> float4 { float4(.unpackSnorm4x8, x.node) }
 
 // MARK: From pixel to pixel
 
@@ -104,23 +150,3 @@ public func unpackSnorm(_ x: uint) -> float4 { float4(.unpackSnorm4x8, x.node) }
 public func dfdx<V: FractionValue>(_ x: V) -> V { V(.dfdx, x.node) }
 public func dfdy<V: FractionValue>(_ x: V) -> V { V(.dfdy, x.node) }
 public func fwidth<V: FractionValue>(_ x: V) -> V { V(.fwidth, x.node) }
-
-// MARK: Threads that go together
-
-/// What the threads of a SIMD group have together. All of them have to come there.
-public enum SIMDGroup {
-    public static func sum<V: NumberValue>(_ x: V) -> V { V(.simdSum, x.node) }
-    public static func product<V: NumberValue>(_ x: V) -> V { V(.simdProduct, x.node) }
-    public static func min<V: NumberValue>(_ x: V) -> V { V(.simdMin, x.node) }
-    public static func max<V: NumberValue>(_ x: V) -> V { V(.simdMax, x.node) }
-    public static func and<V: IntegerValue>(_ x: V) -> V { V(.simdAnd, x.node) }
-    public static func or<V: IntegerValue>(_ x: V) -> V { V(.simdOr, x.node) }
-    /// The sum of those before this one, and with this one.
-    public static func sumBefore<V: NumberValue>(_ x: V) -> V { V(.simdPrefixSum, x.node) }
-    public static func sumUpTo<V: NumberValue>(_ x: V) -> V { V(.simdPrefixSumInclusive, x.node) }
-    public static func first<V: NumberValue>(_ x: V) -> V { V(.simdBroadcastFirst, x.node) }
-    /// What the thread on another lane has. There have to be as many lanes.
-    public static func value<V: NumberValue>(of x: V, onLane lane: ushort) -> V { V(.simdShuffle, x.node, lane.node) }
-    public static func any(_ x: bool) -> bool { bool(.simdAny, x.node) }
-    public static func all(_ x: bool) -> bool { bool(.simdAll, x.node) }
-}

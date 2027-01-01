@@ -33,7 +33,7 @@ extension NumberValue {
     }
     private init(negated n: Node) {
         var bits = n.bits
-        for i in 0..<Int(n.type.lanes) { bits[i] = n.type.scalar == .float ? bits[i] ^ 0x8000_0000 : n.type.scalar == .half ? bits[i] ^ 0x8000 : 0 &- bits[i] }
+        for i in 0..<Int(n.type.lanes) { bits[i] = n.type.scalar == .float ? bits[i] ^ 0x8000_0000 : n.type.scalar.isFloat ? bits[i] ^ 0x8000 : (0 &- bits[i]) & n.type.scalar.mask }
         self.init(node: Node(known: n.type, bits))
     }
 }
@@ -67,7 +67,7 @@ extension IntegerValue {
     public static func ^ (a: Self, b: Self) -> Self { Self(.xor, a.node, b.node) }
     public static func << (a: Self, b: Self) -> Self { Self(.shiftLeft, a.node, b.distance.node) }
     public static func >> (a: Self, b: Self) -> Self { Self(.shiftRight, a.node, b.distance.node) }
-    public static prefix func ~ (a: Self) -> Self { a ^ Self(node: Node(known: shaderType, SIMD4(repeating: .max))) }
+    public static prefix func ~ (a: Self) -> Self { a ^ Self(node: Node(known: shaderType, SIMD4(repeating: shaderType.scalar.mask))) }
     public static func &= (a: inout Self, b: Self) { a = a & b }
     public static func |= (a: inout Self, b: Self) { a = a | b }
     public static func ^= (a: inout Self, b: Self) { a = a ^ b }
@@ -75,7 +75,7 @@ extension IntegerValue {
     public static func >>= (a: inout Self, b: Self) { a = a >> b }
     private var distance: Self {
         let width = Self.shaderType.scalar.byteCount * 8
-        return node.isKnown && (0..<4).allSatisfy({ node.bits[$0] < width }) ? self : self & Self(number: Double(width - 1))
+        return node.isKnown && (0..<4).allSatisfy({ node.bits[$0] < UInt64(width) }) ? self : self & Self(whole: width - 1)
     }
 }
 

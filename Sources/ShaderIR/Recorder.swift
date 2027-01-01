@@ -18,6 +18,8 @@ public struct Recorder: Sendable {
     /// The struct of all arguments, and how many of them are buffers.
     let arguments = Ref(instruction: 1)
     var buffers = 0, inputs: [Ref] = []
+    /// Whether what comes now has to be computed just as it is written.
+    public var isPrecise = false
     /// Whether the program is to tell of an index that there isn't.
     public let tells: Bool
     /// The pieces of the program that are over, and that the GPU may not have come to. What was made there can't be used any more, except for what variables have taken out of there.
@@ -58,6 +60,7 @@ public struct Recorder: Sendable {
     @discardableResult public mutating func add(_ i: Instruction) -> Ref {
         guard isReachable else { return constant(Constant(i.type, .zero)) }
         program.instructions.append(i)
+        if isPrecise { program.instructions[program.instructions.count - 1].isPrecise = true }
         return Ref(instruction: program.instructions.count - 1)
     }
     @discardableResult public mutating func add(_ op: Op, _ type: ValueType, _ a: Ref = .none, _ b: Ref = .none, _ c: Ref = .none, many: [Ref], function: Function = .sin) -> Ref {
@@ -112,12 +115,12 @@ public struct Recorder: Sendable {
     public mutating func limit(_ r: Ref, to most: UInt32) { if r.isInstruction { limits[r.rawValue] = most } }
     /// The largest that a whole number without a sign can be, as far as one can tell from how it is made. What is known to be inside of an array needn't be checked.
     public func largest(_ r: Ref, depth: Int = 0) -> UInt32 {
-        if let c = known(r) { return c.bits.x }
+        if let c = known(r) { return c.bits.x > UInt64(UInt32.max) ? .max : c.uint }
         guard r.isInstruction, depth < 16 else { return .max }
         if let l = limits[r.rawValue] { return l }
         let i = program.instructions[r.index]
         func most(_ r: Ref) -> UInt32 { largest(r, depth: depth + 1) }
-        func whole(_ r: Ref) -> UInt32? { known(r)?.bits.x }
+        func whole(_ r: Ref) -> UInt32? { known(r)?.uint }
         switch i.type.scalar { case .bool: return 1; case .uint8: return 0xFF; case .uint16: return 0xFFFF; case .uint32: break; default: return .max }
         switch i.op {
         case .add: let (s, isMore) = most(i.a).addingReportingOverflow(most(i.b)); return isMore ? .max : s

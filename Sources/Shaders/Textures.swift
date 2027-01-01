@@ -1,140 +1,221 @@
 // Shaders/Textures.swift
+// Textures are put together from a few parts: how their pixels lie (`Flat`, `Cube` …), what there is of each (colours or a depth), and whether there are several of them (`Layers`).
 
-import ShaderIR
+public import ShaderIR
 
-/// How a texture is looked at between its pixels and beyond its edge.
-public struct Sampler: Sendable {
-    public enum Filter: UInt64, Sendable { case nearest, linear }
-    public enum Edge: UInt64, Sendable { case zero, clamp, `repeat`, mirror }
-    /// When a depth counts as one: if what one asks for is less than what is in the texture, and so on.
-    public enum Comparison: UInt64, Sendable { case less = 1, lessOrEqual, greater, greaterOrEqual, equal, notEqual, always, never }
-    let node: @Sendable () -> Node
-    /// One that the shader brings with it.
-    /// - Parameters:
-    ///   - inPixels: Whether places are counted in pixels and not from 0 to 1.
-    ///   - comparing: For `TextureDepth.compare`.
-    public init(_ filter: Filter = .linear, _ edge: Edge = .clamp, inPixels: Bool = false, levels: Filter? = nil, comparing: Comparison = .never) {
-        let e = edge.rawValue, f = filter.rawValue
-        var bits: UInt64 = 0x7B_FF00_0000_0000 | comparing.rawValue << 16 | e | e << 3 | e << 6 | f << 9 | f << 11 | (inPixels ? 1 << 15 : 0)
-        if let levels { bits |= (levels.rawValue + 1) << 13 }
-        let (low, high) = (Int(Int32(truncatingIfNeeded: bits)), Int(Int32(truncatingIfNeeded: bits >> 32)))
-        node = { Recording.add(.fixedSampler, .sampler, x: low, y: high) }
-    }
-    init(_ n: Node) { node = { n } }
+// MARK: Parts
+
+/// How the pixels of a texture lie.
+public protocol TextureForm: Sendable {
+    /// Where one looks at it, which pixel one means, how far one is beside it, and how large it is.
+    associatedtype Place: FractionValue
+    associatedtype Pixel: PixelPlace
+    associatedtype Size: IntegerValue
+    static var form: TextureShape.Form { get }
+}
+public enum Line: TextureForm { public typealias Place = float; public typealias Pixel = uint; public typealias Size = uint; public static var form: TextureShape.Form { .line } }
+public enum Flat: TextureForm { public typealias Place = float2; public typealias Pixel = uint2; public typealias Size = uint2; public static var form: TextureShape.Form { .flat } }
+public enum Cube: TextureForm { public typealias Place = float3; public typealias Pixel = CubePixel; public typealias Size = uint2; public static var form: TextureShape.Form { .cube } }
+public enum Volume: TextureForm { public typealias Place = float3; public typealias Pixel = uint3; public typealias Size = uint3; public static var form: TextureShape.Form { .volume } }
+
+/// Which pixel one means.
+public protocol PixelPlace: Sendable { var pixel: Node { get }; var side: Node? { get } }
+extension PixelPlace where Self: ShaderValue { public var pixel: Node { node }; public var side: Node? { nil } }
+extension Value: PixelPlace where T == UInt32 {}
+extension Vector: PixelPlace where T.Scalar == UInt32 {}
+/// A pixel on one of the six sides of a cube: right, left, above, below, before and behind.
+public struct CubePixel: PixelPlace {
+    public let pixel: Node, side: Node?
+    public init(_ pixel: uint2, side: uint) { self.pixel = pixel.node; self.side = side.node }
 }
 
-/// What looking at a texture takes, whatever its shape is.
-struct Handle: Sendable {
+/// What there is of each pixel: four numbers of a colour, or how far away something is.
+public protocol Texel: Sendable {
+    associatedtype Number: HostNumber
+    associatedtype Value: ShaderValue
+    static var isDepth: Bool { get }
+}
+public enum Colors<T: HostNumber>: Texel { public typealias Number = T; public typealias Value = Vector<SIMD4<T>>; public static var isDepth: Bool { false } }
+public enum Depth: Texel { public typealias Number = Float; public typealias Value = float; public static var isDepth: Bool { true } }
+
+/// A texture of any kind, to look at or to paint on.
+public protocol TextureView: ShaderHandle {
+    static var shape: TextureShape { get }
+    static var number: Scalar { get }
+    static var access: TextureAccess { get }
+    init(_ look: Glance)
+}
+extension TextureView {
+    public static var handleType: ValueType { .texture(shape, of: number, access) }
+    public init(handle: Node) { self.init(Glance(node: handle)) }
+}
+
+// MARK: Layers
+
+/// Several textures of one size, one on top of the other: `layers[2].sample(place)`.
+public struct Layers<View: TextureView>: ShaderHandle {
+    let glance: Glance
+    public static var handleType: ValueType { .texture(TextureShape(rawValue: View.shape.rawValue | TextureShape(.flat, isLayered: true).rawValue), of: View.number, View.access) }
+    public init(handle: Node) { glance = Glance(node: handle) }
+    public var count: uint { glance.fact(.layers) }
+    /// If there is no such layer, it is the last one.
+    public subscript(i: uint) -> View { var g = glance; g.layer = i; return View(g) }
+}
+extension Layers { public subscript(i: Int) -> View { self[uint(i)] } }
+
+/// A texture, and how one looks at it.
+public struct Glance: Sendable {
     let node: Node
-    init(_ n: Node) { node = n }
-    func sample<V: ShaderValue>(_ s: Sampler, _ place: Node, layer: uint = 0, level: float?, against: Node = .none) -> V { look(level == nil ? .fitting : .level, s, place, layer: layer, [(level ?? 0).node], against: against) }
-    func look<V: ShaderValue>(_ look: Look, _ s: Sampler, _ place: Node, layer: uint = 0, _ more: [Node], against: Node = .none) -> V {
-        V(node: Recording.add(.sample, V.shaderType, node, uint(look.rawValue).node, against, many: [s.node(), place, layer.node] + more))
+    var layer: uint?, offset: Node?, least: float?
+    init(node: Node) { self.node = node }
+    private var shape: TextureShape { node.type.shape }
+
+    func look<V: ShaderValue>(_ look: Look, _ s: Sampler, _ place: Node, _ more: [Node], against: Node = .none) -> V {
+        let none = uint(0).node, beside = offset ?? none
+        return V(node: Recording.add(.sample, V.shaderType, node, uint(look.rawValue).node, against, many: [s.node, place, layer?.node ?? none, beside, (least ?? 0).node] + more))
     }
-    func read<V: ShaderValue>(_ pixel: Node, layer: uint = 0, level: uint) -> V { V(node: Recording.add(.readTexture, V.shaderType, node, many: [pixel, layer.node, level.node])) }
-    func write<V: ShaderValue>(_ pixel: Node, layer: uint = 0, _ colour: V) { Recording.add(.writeTexture, .nothing, node, many: [pixel, layer.node, colour.node]) }
-    /// 0 is the width, 1 the height, and 2 the depth or the number of layers.
-    func size(_ n: Int) -> uint { uint(.textureSize, node, x: n) }
-    var size: uint2 { uint2(size(0), size(1)) }
+    func read<V: ShaderValue>(_ p: some PixelPlace, level: uint) -> V { V(node: Recording.add(.readTexture, V.shaderType, node, many: [p.pixel, p.side ?? uint(0).node, layer?.node ?? uint(0).node, level.node])) }
+    func write<V: ShaderValue>(_ p: some PixelPlace, _ colour: V, level: uint) { Recording.add(.writeTexture, .nothing, node, many: [p.pixel, p.side ?? uint(0).node, layer?.node ?? uint(0).node, level.node, colour.node]) }
+    func fact<V: ShaderValue>(_ f: TextureFact, _ b: Node = .none, _ c: Node = .none) -> V { V(.textureFact, node, b, c, x: Int(f.rawValue)) }
+    func size<V: IntegerValue>(level: uint) -> V {
+        let n = Int(V.shaderType.lanes), all = [TextureFact.width, .height, .depth].prefix(n).map { fact($0, level.node) as uint }
+        return n == 1 ? V(node: all[0].node) : all.indices.reduce(V()) { V(.insert, $0.node, all[$1].node, x: $1) }
+    }
+}
+
+// MARK: To look at
+
+/// A texture to look at. Its parts say what it is: see `Texture`, `TextureCube`, `TextureDepth` and so on.
+public struct TextureOf<Kind: Texel, Form: TextureForm>: TextureView {
+    var glance: Glance
+    public init(_ g: Glance) { glance = g }
+    public static var shape: TextureShape { TextureShape(Form.form, isDepth: Kind.isDepth) }
+    public static var number: Scalar { Kind.Number.shaderType.scalar }
+    public static var access: TextureAccess { .sample }
+
+    /// What is at a place between pixels. Without a level, the GPU takes the one that fits, which only works for pixels; elsewhere it is the largest.
+    public func sample(_ place: Form.Place, _ s: Sampler = Sampler(), level: float? = nil) -> Kind.Value { glance.look(level == nil ? .fitting : .level, s, place.node, [(level ?? 0).node]) }
+    /// The level that fits, and `bias` more.
+    public func sample(_ place: Form.Place, _ s: Sampler = Sampler(), bias: float) -> Kind.Value { glance.look(.bias, s, place.node, [bias.node]) }
+    /// Says how far it is to the next pixels, for which the level has to fit. Kernels have no such pixels, and where only some of them come nobody knows.
+    public func sample(_ place: Form.Place, _ s: Sampler = Sampler(), dx: Form.Place, dy: Form.Place) -> Kind.Value { glance.look(.steps, s, place.node, [dx.node, dy.node]) }
+    /// What is in one pixel. Beyond the edge it is zero.
+    public func read(_ pixel: Form.Pixel, level: uint = 0) -> Kind.Value { glance.read(pixel, level: level) }
+    public subscript(pixel: Form.Pixel) -> Kind.Value { read(pixel) }
+
+    public var size: Form.Size { size(level: 0) }
+    public func size(level: uint) -> Form.Size { glance.size(level: level) }
+    public var levels: uint { glance.fact(.levels) }
+    /// Whether the host gave none.
+    public var isMissing: bool { glance.fact(.isMissing) }
+    /// Which level fits at a place, for pixels; `isExact` also says how far it is beyond those that there are.
+    public func level(at place: Form.Place, _ s: Sampler = Sampler(levels: .linear), isExact: Bool = false) -> float { glance.fact(isExact ? .levelUnclamped : .level, s.node, place.node) }
+    /// The same texture, but no level below this one is looked at: larger ones may not be there yet.
+    public func from(level: float) -> Self { var t = self; t.glance.least = level; return t }
+}
+extension TextureOf where Form == Flat {
+    /// One number of each of the four pixels around a place: that below on the left, below on the right, above on the right, and above on the left.
+    public func gather(_ place: float2, _ s: Sampler = Sampler(), lane: Int = 0) -> Vector<SIMD4<Kind.Number>> { precondition(0..<(Kind.isDepth ? 1 : 4) ~= lane, "there is no such lane"); return glance.look(.gather, s, place.node, [uint(lane).node]) }
+    public var width: uint { glance.fact(.width, uint(0).node) }
+    public var height: uint { glance.fact(.height, uint(0).node) }
+    /// The same texture, seen so many pixels beside each place, from −8 to 7.
+    public func beside(_ x: Int, _ y: Int) -> Self { precondition(-8...7 ~= x && -8...7 ~= y, "that is at most 8 pixels away"); var t = self; t.glance.offset = int2(SIMD2(Int32(x), Int32(y))).node; return t }
+}
+extension TextureOf where Form == Volume {
+    public func beside(_ x: Int, _ y: Int, _ z: Int) -> Self { precondition(-8...7 ~= x && -8...7 ~= y && -8...7 ~= z, "that is at most 8 pixels away"); var t = self; t.glance.offset = int3(SIMD3(Int32(x), Int32(y), Int32(z))).node; return t }
+}
+extension TextureOf where Form == Cube {
+    public func gather(_ direction: float3, _ s: Sampler = Sampler(), lane: Int = 0) -> Vector<SIMD4<Kind.Number>> { precondition(0..<(Kind.isDepth ? 1 : 4) ~= lane, "there is no such lane"); return glance.look(.gather, s, direction.node, [uint(lane).node]) }
+    public func read(_ pixel: uint2, side: uint, level: uint = 0) -> Kind.Value { read(CubePixel(pixel, side: side), level: level) }
+}
+extension TextureOf where Kind == Depth {
+    /// How much of what is there compares with `depth` as the sampler says, which has to be one with a comparison: 0 is nothing, 1 is all.
+    public func compare(_ place: Form.Place, with depth: float, _ s: Sampler, level: float? = nil) -> float { glance.look(level == nil ? .fitting : .level, s, place.node, [(level ?? 0).node], against: depth.node) }
+}
+extension TextureOf where Kind == Depth, Form == Flat {
+    /// Whether each of the four pixels around a place counts.
+    public func gather(_ place: float2, comparing depth: float, _ s: Sampler) -> float4 { glance.look(.gather, s, place.node, [uint(0).node], against: depth.node) }
+}
+extension TextureOf where Kind == Depth, Form == Cube {
+    public func gather(_ direction: float3, comparing depth: float, _ s: Sampler) -> float4 { glance.look(.gather, s, direction.node, [uint(0).node], against: depth.node) }
 }
 
 /// A flat picture. `T` is what its pixels are made of: `Float`, `Float16` or a whole number.
-public struct Texture<T: HostNumber>: Sendable {
-    let handle: Handle
-    init(_ n: Node) { handle = Handle(n) }
+public typealias Texture<T: HostNumber> = TextureOf<Colors<T>, Flat>
+/// Colours in a line, on the six sides of a cube as seen from its middle, and in space.
+public typealias TextureLine<T: HostNumber> = TextureOf<Colors<T>, Line>
+public typealias TextureCube<T: HostNumber> = TextureOf<Colors<T>, Cube>
+public typealias TextureVolume<T: HostNumber> = TextureOf<Colors<T>, Volume>
+/// How far away things are, for shadows: in one direction, or in all.
+public typealias TextureDepth = TextureOf<Depth, Flat>
+public typealias TextureDepthCube = TextureOf<Depth, Cube>
+
+/// A picture that has several colours (or depths) for each pixel, as it is drawn for smooth edges. It can only be read, one of them at a time.
+public struct SamplesOf<Kind: Texel>: TextureView {
+    let glance: Glance
+    public init(_ g: Glance) { glance = g }
+    public static var shape: TextureShape { TextureShape(.flat, hasSamples: true, isDepth: Kind.isDepth) }
+    public static var number: Scalar { Kind.Number.shaderType.scalar }
+    public static var access: TextureAccess { .read }
+    public func read(_ pixel: uint2, sample: uint) -> Kind.Value { glance.read(pixel, level: sample) }
+    public subscript(pixel: uint2, sample sample: uint) -> Kind.Value { read(pixel, sample: sample) }
+    public var size: uint2 { glance.size(level: 0) }
+    /// How many there are for each pixel.
+    public var samples: uint { glance.fact(.samples) }
+}
+public typealias TextureSamples<T: HostNumber> = SamplesOf<Colors<T>>
+public typealias TextureDepthSamples = SamplesOf<Depth>
+
+// MARK: To paint on
+
+/// What may be done with a picture besides painting on it.
+public protocol CanvasUse: Sendable { static var access: TextureAccess { get } }
+public enum OnlyPaint: CanvasUse { public static var access: TextureAccess { .write } }
+public enum PaintAndRead: CanvasUse { public static var access: TextureAccess { .readWrite } }
+
+/// A picture that is painted on. See `Canvas` and `MutableTexture`.
+public struct CanvasOf<T: HostNumber, Form: TextureForm, Use: CanvasUse>: TextureView {
+    let glance: Glance
+    public init(_ g: Glance) { glance = g }
+    public static var shape: TextureShape { TextureShape(Form.form) }
+    public static var number: Scalar { T.shaderType.scalar }
+    public static var access: TextureAccess { Use.access }
     public typealias Color = Vector<SIMD4<T>>
 
-    /// The colour at a place between pixels. Without a level, the GPU takes the one that fits, which only works for pixels; elsewhere it is the largest.
-    public func sample(_ place: float2, _ s: Sampler = Sampler(), level: float? = nil) -> Color { handle.sample(s, place.node, level: level) }
-    /// The colour of one pixel. Beyond the edge it is zero.
-    /// The level that fits, and `bias` more.
-    public func sample(_ place: float2, _ s: Sampler = Sampler(), bias: float) -> Color { handle.look(.bias, s, place.node, [bias.node]) }
-    /// Says how far it is to the next pixels, for which the level has to fit. Kernels have no such pixels, and where only some of them come nobody knows.
-    public func sample(_ place: float2, _ s: Sampler = Sampler(), dx: float2, dy: float2) -> Color { handle.look(.steps, s, place.node, [dx.node, dy.node]) }
-    /// One lane of each of the four pixels around a place: that below on the left, below on the right, above on the right, and above on the left.
-    public func gather(_ place: float2, _ s: Sampler = Sampler(), lane: Int = 0) -> Color { precondition(0..<4 ~= lane, "a colour has four lanes"); return handle.look(.gather, s, place.node, [uint(lane).node]) }
-    public func read(_ pixel: uint2, level: uint = 0) -> Color { handle.read(pixel.node, level: level) }
-    public subscript(pixel: uint2) -> Color { read(pixel) }
-    public var size: uint2 { handle.size }
-    public var width: uint { handle.size(0) }
-    public var height: uint { handle.size(1) }
+    /// Paints a pixel. Beyond the edge nothing happens.
+    public func write(_ colour: Color, at pixel: Form.Pixel, level: uint = 0) { glance.write(pixel, colour, level: level) }
+    public var size: Form.Size { glance.size(level: 0) }
 }
-/// Several pictures of one size, one on top of the other.
-public struct TextureLayers<T: HostNumber>: Sendable {
-    let handle: Handle
-    public func sample(_ place: float2, layer: uint, _ s: Sampler = Sampler(), level: float? = nil) -> Vector<SIMD4<T>> { handle.sample(s, place.node, layer: layer, level: level) }
-    public func sample(_ place: float2, layer: uint, _ s: Sampler = Sampler(), bias: float) -> Vector<SIMD4<T>> { handle.look(.bias, s, place.node, layer: layer, [bias.node]) }
-    public func sample(_ place: float2, layer: uint, _ s: Sampler = Sampler(), dx: float2, dy: float2) -> Vector<SIMD4<T>> { handle.look(.steps, s, place.node, layer: layer, [dx.node, dy.node]) }
-    public func gather(_ place: float2, layer: uint, _ s: Sampler = Sampler(), lane: Int = 0) -> Vector<SIMD4<T>> { precondition(0..<4 ~= lane, "a colour has four lanes"); return handle.look(.gather, s, place.node, layer: layer, [uint(lane).node]) }
-    public func read(_ pixel: uint2, layer: uint, level: uint = 0) -> Vector<SIMD4<T>> { handle.read(pixel.node, layer: layer, level: level) }
-    public var size: uint2 { handle.size }
-    public var count: uint { handle.size(2) }
-}
-/// The six sides of a cube, seen from its middle.
-public struct TextureCube<T: HostNumber>: Sendable {
-    let handle: Handle
-    public func sample(_ direction: float3, _ s: Sampler = Sampler(), level: float? = nil) -> Vector<SIMD4<T>> { handle.sample(s, direction.node, level: level) }
-    public func sample(_ direction: float3, _ s: Sampler = Sampler(), bias: float) -> Vector<SIMD4<T>> { handle.look(.bias, s, direction.node, [bias.node]) }
-    public func sample(_ direction: float3, _ s: Sampler = Sampler(), dx: float3, dy: float3) -> Vector<SIMD4<T>> { handle.look(.steps, s, direction.node, [dx.node, dy.node]) }
-    public func read(_ pixel: uint2, side: uint, level: uint = 0) -> Vector<SIMD4<T>> { handle.read(pixel.node, layer: side, level: level) }
-    public var size: uint2 { handle.size }
-}
-/// Colours in space.
-public struct TextureVolume<T: HostNumber>: Sendable {
-    let handle: Handle
-    public func sample(_ place: float3, _ s: Sampler = Sampler(), level: float? = nil) -> Vector<SIMD4<T>> { handle.sample(s, place.node, level: level) }
-    public func sample(_ place: float3, _ s: Sampler = Sampler(), bias: float) -> Vector<SIMD4<T>> { handle.look(.bias, s, place.node, [bias.node]) }
-    public func sample(_ place: float3, _ s: Sampler = Sampler(), dx: float3, dy: float3) -> Vector<SIMD4<T>> { handle.look(.steps, s, place.node, [dx.node, dy.node]) }
-    public func read(_ pixel: uint3, level: uint = 0) -> Vector<SIMD4<T>> { handle.read(pixel.node, level: level) }
-    public var size: uint3 { uint3(handle.size, handle.size(2)) }
-}
-/// How far away things are, for shadows.
-public struct TextureDepth: Sendable {
-    let handle: Handle
-    /// How much of what is there compares with `depth` as the sampler says, which has to be one with a comparison: 0 is nothing, 1 is all.
-    public func compare(_ place: float2, with depth: float, _ s: Sampler, level: float? = nil) -> float { handle.sample(s, place.node, level: level, against: depth.node) }
-    /// The depth itself, and those of the four pixels around a place, or whether each of them counts.
-    public func sample(_ place: float2, _ s: Sampler = Sampler(), level: float? = nil) -> float { handle.sample(s, place.node, level: level) }
-    public func gather(_ place: float2, _ s: Sampler = Sampler()) -> float4 { handle.look(.gather, s, place.node, []) }
-    public func gather(_ place: float2, comparing depth: float, _ s: Sampler) -> float4 { handle.look(.gather, s, place.node, [], against: depth.node) }
-}
-
-/// A picture that is written to.
-public struct Canvas<T: HostNumber>: Sendable {
-    let handle: Handle, isRead: Bool
-    /// Reading needs a canvas that was asked for with `isRead`.
-    public subscript(pixel: uint2) -> Vector<SIMD4<T>> {
-        get { precondition(isRead, "this canvas is only written to"); return handle.read(pixel.node, level: 0) }
-        nonmutating set { handle.write(pixel.node, newValue) }
+extension CanvasOf where Use == OnlyPaint {
+    public subscript(pixel: Form.Pixel) -> Color {
+        @available(*, unavailable, message: "a Canvas is only painted on; a MutableTexture can be read too") get { Color() }
+        nonmutating set { write(newValue, at: pixel) }
     }
+}
+extension CanvasOf where Use == OnlyPaint, Form == Flat {
     /// The pixel that is this thread's own.
-    public subscript(own: Own) -> Vector<SIMD4<T>> { get { self[own.position] } nonmutating set { self[own.position] = newValue } }
-    public var size: uint2 { handle.size }
-}
-public struct CanvasLayers<T: HostNumber>: Sendable {
-    let handle: Handle
-    public func write(_ colour: Vector<SIMD4<T>>, at pixel: uint2, layer: uint) { handle.write(pixel.node, layer: layer, colour) }
-    public var size: uint2 { handle.size }
-    public var count: uint { handle.size(2) }
-}
-public struct CanvasVolume<T: HostNumber>: Sendable {
-    let handle: Handle
-    public func write(_ colour: Vector<SIMD4<T>>, at pixel: uint3) { handle.write(pixel.node, colour) }
-    public var size: uint3 { uint3(handle.size, handle.size(2)) }
-}
-
-/// Several textures, of which the GPU chooses.
-public struct Textures<T: HostNumber>: Sendable {
-    /// They are in a field of the arguments, or their numbers are in a buffer.
-    enum Source { case field(Int), memory(Memory) }
-    let source: Source
-    public let count: uint
-    /// If there is no such texture, it is the last one.
-    public subscript(i: uint) -> Texture<T> {
-        let type = ValueType.texture(.flat, of: T.shaderType.scalar, .sample)
-        switch source {
-        case .field(let n): return Texture(Recording.add(.handle, type, i.upTo(count - 1).node, x: n))
-        case .memory(let m): return Texture(Recording.add(.load, type, m.address(i, ValueType(.uint64))))
-        }
+    public subscript(own: Own) -> Color {
+        @available(*, unavailable, message: "a Canvas is only painted on; a MutableTexture can be read too") get { Color() }
+        nonmutating set { write(newValue, at: own.position) }
     }
 }
+extension CanvasOf where Use == PaintAndRead {
+    public subscript(pixel: Form.Pixel) -> Color { get { glance.read(pixel, level: 0) } nonmutating set { write(newValue, at: pixel) } }
+    /// Says that this thread wants to read what it has painted.
+    public func settle() { Recording.add(.textureFence, .nothing, glance.node) }
+}
+extension CanvasOf where Use == PaintAndRead, Form == Flat {
+    public subscript(own: Own) -> Color { get { self[own.position] } nonmutating set { self[own.position] = newValue } }
+}
+extension CanvasOf where Use == PaintAndRead, T: HostAtomic & FixedWidthInteger {
+    /// The first number of a pixel, as one that several threads can change at once without losing anything. The texture has one number of 32 or 64 bits for each pixel.
+    public func atomic(_ pixel: Form.Pixel) -> Atomic<T> { Atomic(.pixel(glance.node, pixel.pixel, pixel.side ?? uint(0).node, glance.layer?.node ?? uint(0).node)) }
+}
+
+/// A picture that is painted on, and one that can be read as well, for which not every format will do.
+public typealias Canvas<T: HostNumber> = CanvasOf<T, Flat, OnlyPaint>
+public typealias MutableTexture<T: HostNumber> = CanvasOf<T, Flat, PaintAndRead>
+public typealias CanvasLine<T: HostNumber> = CanvasOf<T, Line, OnlyPaint>
+public typealias CanvasCube<T: HostNumber> = CanvasOf<T, Cube, OnlyPaint>
+public typealias CanvasVolume<T: HostNumber> = CanvasOf<T, Volume, OnlyPaint>
+public typealias MutableTextureVolume<T: HostNumber> = CanvasOf<T, Volume, PaintAndRead>

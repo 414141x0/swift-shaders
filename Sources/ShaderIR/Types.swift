@@ -3,18 +3,23 @@
 
 /// What one number is.
 public enum Scalar: UInt8, BitwiseCopyable, Sendable {
-    case bool, int8, uint8, int16, uint16, int32, uint32, int64, uint64, half, float
+    case bool, int8, uint8, int16, uint16, int32, uint32, int64, uint64, half
+    /// As far as a `float` reaches, in half of its bits. GPUs add and multiply them; for anything else they become a `float` and back.
+    case bfloat
+    case float
 
     @inlinable public var byteCount: Int {
         switch self {
         case .bool, .int8, .uint8: 1
-        case .int16, .uint16, .half: 2
+        case .int16, .uint16, .half, .bfloat: 2
         case .int32, .uint32, .float: 4
         case .int64, .uint64: 8
         }
     }
     @inlinable public var isFloat: Bool { rawValue >= Scalar.half.rawValue }
     @inlinable public var isSigned: Bool { isFloat || (self != .bool && rawValue & 1 == 1) }
+    /// The bits that it has.
+    @inlinable public var mask: UInt64 { self == .bool ? 1 : byteCount == 8 ? .max : 1 << UInt64(8 * byteCount) - 1 }
     @inlinable public var isInteger: Bool { !isFloat && self != .bool }
 }
 
@@ -30,9 +35,27 @@ public enum Space: UInt8, BitwiseCopyable, Sendable {
     case group
     /// What an object shader hands to its mesh shaders.
     case payload
+    /// Of one pixel, on the tile that it is on.
+    case tile
 }
 
-public enum TextureShape: UInt8, BitwiseCopyable, Sendable { case flat, layers, cube, volume, depth }
+/// How the pixels of a texture lie, and what there is of them.
+public struct TextureShape: Equatable, BitwiseCopyable, Sendable {
+    public enum Form: UInt8, BitwiseCopyable, Sendable { case line, flat, cube, volume }
+    public var rawValue: UInt8
+    @inlinable public init(rawValue: UInt8) { self.rawValue = rawValue }
+    /// - Parameters:
+    ///   - isLayered: Whether there are several of them, one on top of the other.
+    ///   - hasSamples: Whether each pixel has several colours.
+    ///   - isDepth: Whether it says how far away things are, in one number.
+    @inlinable public init(_ form: Form, isLayered: Bool = false, hasSamples: Bool = false, isDepth: Bool = false) { rawValue = form.rawValue | (isLayered ? 4 : 0) | (hasSamples ? 8 : 0) | (isDepth ? 16 : 0) }
+    @inlinable public var form: Form { Form(rawValue: rawValue & 3) ?? .flat }
+    @inlinable public var isLayered: Bool { rawValue & 4 != 0 }
+    @inlinable public var hasSamples: Bool { rawValue & 8 != 0 }
+    @inlinable public var isDepth: Bool { rawValue & 16 != 0 }
+    @inlinable public static var flat: Self { Self(.flat) }
+    @inlinable public static var depth: Self { Self(.flat, isDepth: true) }
+}
 public enum TextureAccess: UInt8, BitwiseCopyable, Sendable { case sample, read, write, readWrite }
 
 /// What a value is, in four bytes.
@@ -44,9 +67,17 @@ public struct ValueType: Equatable, BitwiseCopyable, Sendable {
         case texture, sampler
         /// Eight by eight numbers that the threads of a SIMD group hold together.
         case matrix
+        /// What rays can hit: one shape, or a scene of many if `detail` is 1.
+        case scene
+        /// What a ray has hit, and a search that is still going on.
+        case hit, search
+        /// Functions of which the GPU chooses one.
+        case functions
+        /// What the corners gave, before it is known where in the pixel it is wanted.
+        case between
     }
     public var form: Form, scalar: Scalar, lanes: UInt8
-    /// The space of a pointer, or the shape of a texture with eight times its access.
+    /// The space of a pointer, the shape of a texture with 32 times its access, or what else there is to say.
     public var detail: UInt8
 
     @inlinable public init(form: Form, scalar: Scalar = .float, lanes: Int = 1, detail: UInt8 = 0) { self.form = form; self.scalar = scalar; self.lanes = UInt8(truncatingIfNeeded: lanes); self.detail = detail }
@@ -56,7 +87,7 @@ public struct ValueType: Equatable, BitwiseCopyable, Sendable {
     @inlinable public static var uint: Self { Self(.uint32) }
     @inlinable public static var sampler: Self { Self(form: .sampler) }
     @inlinable public static func pointer(to type: ValueType, in space: Space) -> Self { Self(form: .pointer, scalar: type.scalar, lanes: Int(type.lanes), detail: space.rawValue) }
-    @inlinable public static func texture(_ shape: TextureShape, of scalar: Scalar, _ access: TextureAccess) -> Self { Self(form: .texture, scalar: scalar, detail: shape.rawValue | access.rawValue << 3) }
+    @inlinable public static func texture(_ shape: TextureShape, of scalar: Scalar, _ access: TextureAccess) -> Self { Self(form: .texture, scalar: scalar, detail: shape.rawValue | access.rawValue << 5) }
 
     /// One lane of it.
     @inlinable public var lane: ValueType { ValueType(scalar) }
@@ -64,8 +95,8 @@ public struct ValueType: Equatable, BitwiseCopyable, Sendable {
     @inlinable public var pointee: ValueType { ValueType(scalar, Int(lanes)) }
     @inlinable public func with(_ scalar: Scalar) -> ValueType { var t = self; t.scalar = scalar; return t }
     @inlinable public var space: Space { Space(rawValue: detail) ?? .thread }
-    @inlinable public var shape: TextureShape { TextureShape(rawValue: detail & 7) ?? .flat }
-    @inlinable public var access: TextureAccess { TextureAccess(rawValue: detail >> 3) ?? .sample }
+    @inlinable public var shape: TextureShape { TextureShape(rawValue: detail & 31) }
+    @inlinable public var access: TextureAccess { TextureAccess(rawValue: detail >> 5) ?? .sample }
     /// The room that it takes, and what its place is a multiple of. Three lanes take as much as four, in Swift as on the GPU.
     @inlinable public var byteCount: Int { form == .number ? scalar.byteCount * (lanes == 3 ? 4 : Int(lanes)) : 8 }
     @inlinable public var key: UInt32 { UInt32(form.rawValue) | UInt32(scalar.rawValue) << 8 | UInt32(lanes) << 16 | UInt32(detail) << 24 }
@@ -85,11 +116,12 @@ public struct Ref: Equatable, BitwiseCopyable, Sendable {
     @inlinable public var index: Int { Int(rawValue >= 0 ? rawValue : ~rawValue) }
 }
 
-/// Up to four numbers that are known, as bits. One of 64 bits takes the first two places.
+/// Up to four numbers that are known, as bits.
 public struct Constant: Equatable, BitwiseCopyable, Sendable {
-    public var type: ValueType, bits: SIMD4<UInt32>
-    @inlinable public init(_ type: ValueType, _ bits: SIMD4<UInt32>) { self.type = type; self.bits = bits }
-    @inlinable public static func uint(_ x: UInt32) -> Constant { Constant(.uint, [x, 0, 0, 0]) }
-    @inlinable public var wide: UInt64 { UInt64(bits.x) | UInt64(bits.y) << 32 }
+    public var type: ValueType, bits: SIMD4<UInt64>
+    @inlinable public init(_ type: ValueType, _ bits: SIMD4<UInt64>) { self.type = type; self.bits = bits }
+    @inlinable public static func uint(_ x: UInt32) -> Constant { Constant(.uint, [UInt64(x), 0, 0, 0]) }
+    /// The first of them, if it is a `uint`.
+    @inlinable public var uint: UInt32 { UInt32(truncatingIfNeeded: bits.x) }
     @inlinable public var isZero: Bool { bits == .zero }
 }
