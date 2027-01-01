@@ -19,6 +19,14 @@ public struct Shader: Sendable {
     public static func kernel(_ name: String, group: Int = 0, precise: Bool = false, _ body: @escaping @Sendable (KernelInputs) -> Void) -> Shader {
         Shader(name, .kernel, precise, group: group) { body(KernelInputs()); return [] }
     }
+    /// The same, written down right now. So the body can use what is only there while it runs, and take down what the shader asks for at the same time.
+    /// - Parameter tells: Whether it tells of an index that there isn't, see `telling`. It can't be asked for later.
+    public static func kernel(_ name: String, group: Int = 0, precise: Bool = false, tells: Bool, _ body: (KernelInputs) -> Void) -> Shader {
+        precondition(0...1024 ~= group, "a group has up to 1024 threads")
+        var p = Recording.record(name, .kernel, group: group, tells: tells) { body(KernelInputs()); return [] }
+        p.isPrecise = precise
+        return Shader(program: p) { [p] _ in p }
+    }
     /// Where a corner of a triangle is, and nothing else.
     public static func vertex(_ name: String, _ body: @escaping @Sendable (VertexInputs) -> float4) -> Shader {
         Shader(name, .vertex, false) { [(.position, body(VertexInputs()).node)] }

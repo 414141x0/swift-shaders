@@ -186,7 +186,7 @@ public enum RayFact: Int32, BitwiseCopyable, Sendable {
 }
 public enum RayAnswer: Int32, BitwiseCopyable, Sendable { case triangle, curve, box, stop }
 
-public struct Instruction: BitwiseCopyable, Sendable {
+public struct Instruction: Equatable, BitwiseCopyable, Sendable {
     public var op: Op, function: Function
     /// Whether nothing may be computed in another order here, even if it may elsewhere.
     public var isPrecise = false
