@@ -2,6 +2,8 @@
 // What can be done with numbers. It reads as in Swift, with a few differences, since the GPU can't stop a program:
 // whole numbers wrap around, dividing by zero gives the number itself, and shifts take their distance modulo the width.
 
+import ShaderIR
+
 extension NumberValue {
     public static func + (a: Self, b: Self) -> Self { Self(.add, a.node, b.node) }
     public static func - (a: Self, b: Self) -> Self { Self(.subtract, a.node, b.node) }

@@ -8,7 +8,7 @@ public struct Shader: Sendable {
     public let program: Program
     /// Whether shaders that are written down from now on tell when they were given an index that there isn't, instead of silently taking the last one. That is for
     /// finding mistakes: it takes time, and it also tells of values that a `select` doesn't take in the end.
-    public static var reportsMistakes: Bool { get { Recording.reports.withLock { $0 } } set { Recording.reports.withLock { $0 = newValue } } }
+    public static var reportsMistakes: Bool { get { Recording.isReporting } set { Recording.isReporting = newValue } }
 
     /// A program that many threads do at once.
     public static func kernel(_ name: String, precise: Bool = false, _ body: (KernelInputs) -> Void) -> Shader {
@@ -145,12 +145,11 @@ extension Vector: FragmentResult { public var outputs: [(Output, Node)] { [(.tar
 /// Colours for several textures, and how far away the pixel is, if the shader decides that.
 public struct Targets: FragmentResult {
     public let outputs: [(Output, Node)]
-    public init<each C: NumberValue>(_ colors: repeat each C, depth: float? = nil) {
-        var all: [(Output, Node)] = []
-        for c in repeat each colors { all.append((.target(all.count), c.node)) }
-        if let depth { all.append((.depth, depth.node)) }
-        outputs = all
-    }
+    private init(_ colors: [Node], _ depth: float?) { outputs = colors.enumerated().map { (.target($0), $1) } + (depth.map { [(.depth, $0.node)] } ?? []) }
+    public init<A: NumberValue>(_ a: A, depth: float? = nil) { self.init([a.node], depth) }
+    public init<A: NumberValue, B: NumberValue>(_ a: A, _ b: B, depth: float? = nil) { self.init([a.node, b.node], depth) }
+    public init<A: NumberValue, B: NumberValue, C: NumberValue>(_ a: A, _ b: B, _ c: C, depth: float? = nil) { self.init([a.node, b.node, c.node], depth) }
+    public init<A: NumberValue, B: NumberValue, C: NumberValue, D: NumberValue>(_ a: A, _ b: B, _ c: C, _ d: D, depth: float? = nil) { self.init([a.node, b.node, c.node, d.node], depth) }
 }
 
 // MARK: From the corners to the pixels

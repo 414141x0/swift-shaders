@@ -160,7 +160,7 @@ struct Module {
 
     /// The whole module, wrapped as Apple's tools do it.
     mutating func written(_ bodies: [Body], triple: String) -> [UInt8] {
-        name("air.sampler_states", samplers.map(\.node))
+        name("air.sampler_states", samplers.map { $0.node })
         // What records refer to has to be there before they are written.
         let void = type(.nothing), label = type(5, []), meta = type(16, [])
         var s = BitStream()

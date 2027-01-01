@@ -33,7 +33,7 @@ public struct Mesh<Corner: Varyings, Triangle: Varyings>: Sendable {
     private let corners: uint, triangles: uint, indices: uint
     init(corners: Int, triangles: Int) {
         precondition(1...256 ~= corners && 1...512 ~= triangles, "a group makes up to 256 corners and 512 triangles")
-        let c = Corner().written().map(\.type), t = Triangle().written().map(\.type)
+        let c = Corner().written().map { $0.type }, t = Triangle().written().map { $0.type }
         Recording.with { $0.program.mesh = Program.Mesh(corners: corners, triangles: triangles, cornerData: c, triangleData: t) }
         self.corners = uint(corners); self.triangles = uint(triangles); indices = uint(3 * triangles)
     }

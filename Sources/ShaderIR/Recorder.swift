@@ -210,7 +210,7 @@ public struct Recorder: Sendable {
     public mutating func finish(with outputs: [(Output, Ref)]) {
         guard isReachable else { return }
         program.outputs = outputs.map { ($0.0, program.type(of: $0.1)) }
-        add(.leave, .nothing, many: outputs.map(\.1))
+        add(.leave, .nothing, many: outputs.map { $0.1 })
         isReachable = false
     }
 

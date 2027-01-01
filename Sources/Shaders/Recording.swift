@@ -18,7 +18,8 @@ public struct Node: Sendable {
 enum Recording {
     private struct State { var recorder: Recorder?, serial: UInt32 = 0 }
     private static let turn = Mutex<Void>(()), state = Mutex(State())
-    static let reports = Mutex(false)
+    private static let reports = Mutex(false)
+    static var isReporting: Bool { get { reports.withLock { $0 } } set { reports.withLock { $0 = newValue } } }
 
     /// Writes down what `body` does.
     static func record(_ name: String, _ stage: Stage, _ body: () -> [(Output, Node)]) -> Program {

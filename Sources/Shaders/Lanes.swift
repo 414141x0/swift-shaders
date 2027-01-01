@@ -1,6 +1,8 @@
 // Shaders/Lanes.swift
 // Vectors, and the numbers in them.
 
+import ShaderIR
+
 extension ShaderValue {
     /// Lanes of `a`, and from 8 on of `b`, in an order of four bits each.
     fileprivate init(_ order: Int, of a: Node, _ b: Node? = nil) {
