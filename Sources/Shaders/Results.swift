@@ -99,10 +99,11 @@ public struct Between<V: FractionValue>: Sendable {
     public var center: V { at(.center) }
     public var centroid: V { at(.centroid) }
     /// So much beside the middle, from −0.5 to 0.5, and at one of the samples.
-    public func beside(_ offset: float2) -> V { at(.offset, offset.node) }
+    public func beside(_ offset: float2) -> V { at(.offset, (offset + 0.5).node) }
     public func sample(_ n: uint) -> V { at(.sample, n.node) }
 }
 /// What each of the three corners has, without anything in between: with `nearness` a shader can mix them as it likes.
+/// Only GPUs of the Apple 10 family and later can do it. For others, a shader reads the corners from memory by itself: it knows `triangle`.
 public struct OfCorners<V: NumberValue>: Sendable {
     fileprivate let value: V, given: Node
     public init(_ x: V = V()) { value = x; given = .none }

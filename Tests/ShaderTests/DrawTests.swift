@@ -20,7 +20,7 @@ extension Machine {
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0.2, green: 0, blue: 0, alpha: 1)
         let commands = queue.makeCommandBuffer()!, encoder = commands.makeRenderCommandEncoder(descriptor: pass)!
         encoder.setRenderPipelineState(pipeline)
-        let (bytes, buffers, textures) = arguments(fragment.program, given)
+        let (bytes, buffers, textures, _) = arguments(fragment.program, given)
         if !bytes.isEmpty { unsafe encoder.setFragmentBytes(bytes, length: bytes.count, index: 0) }
         for b in buffers { encoder.useResource(b, usage: .read, stages: .fragment) }
         for (i, t) in textures.enumerated() { if bindsTextures { encoder.setFragmentTexture(t, index: i) } else { encoder.useResource(t, usage: .read, stages: .fragment) } }

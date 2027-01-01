@@ -8,7 +8,7 @@ import Testing
 // C has a type of this name too.
 typealias uint = Shaders.uint
 
-enum Argument { case buffer([UInt32]), value([UInt32]), texture(any MTLTexture) }
+enum Argument { case buffer([UInt32]), value([UInt32]), texture(any MTLTexture), handle(MTLResourceID, [any MTLResource]) }
 func floats(_ x: [Float]) -> Argument { .buffer(x.map(\.bitPattern)) }
 func value(_ x: Float) -> Argument { .value([x.bitPattern]) }
 func number(_ x: UInt32) -> Argument { .value([x]) }
@@ -25,8 +25,8 @@ struct Machine {
     }
 
     /// The struct of arguments, and the buffers in it.
-    func arguments(_ p: Program, _ given: [Argument]) -> (bytes: [UInt8], buffers: [any MTLBuffer], textures: [any MTLTexture]) {
-        var bytes = [UInt8](repeating: 0, count: p.hostBytes), buffers: [any MTLBuffer] = [], textures: [any MTLTexture] = []
+    func arguments(_ p: Program, _ given: [Argument]) -> (bytes: [UInt8], buffers: [any MTLBuffer], textures: [any MTLTexture], others: [any MTLResource]) {
+        var bytes = [UInt8](repeating: 0, count: p.hostBytes), buffers: [any MTLBuffer] = [], textures: [any MTLTexture] = [], others: [any MTLResource] = []
         func put(_ x: UInt64, _ n: Int, at i: Int) { for k in 0..<n { bytes[i + k] = UInt8(truncatingIfNeeded: x >> (8 * UInt64(k))) } }
         precondition(given.count == p.fields.reduce(0) { $0 + ($1.kind == .texture ? $1.count : 1) - ($1.stride > 0 ? 1 : 0) })
         var i = 0, isCount = false
@@ -43,23 +43,25 @@ struct Machine {
                     buffers.append(b)
                     put(b.gpuAddress, 8, at: f.offset)
                 case .value(let words): for (j, w) in words.enumerated() { put(UInt64(w), 4, at: f.offset + 4 * j) }
+                case .handle(let id, let all): others += all; put(id._impl, 8, at: f.offset + 8 * k)
                 case .texture(let t): textures.append(t); put(t.gpuResourceID._impl, 8, at: f.offset + 8 * k)
                 }
                 i += 1
             }
         }
-        return (bytes, buffers, textures)
+        return (bytes, buffers, textures, others)
     }
 
     /// What is in each buffer afterwards. `instead` is another program that gets the same arguments.
-    @discardableResult func run(_ s: Shader, threads: MTLSize, group: MTLSize? = nil, report: (any MTLBuffer)? = nil, instead: (any MTLFunction)? = nil, _ given: [Argument]) throws -> [[UInt32]] {
-        let pipeline = try device.makeComputePipelineState(function: instead ?? function(s))
-        let (bytes, buffers, textures) = arguments(s.program, given)
+    @discardableResult func run(_ s: Shader, threads: MTLSize, group: MTLSize? = nil, report: (any MTLBuffer)? = nil, instead: (any MTLFunction)? = nil, _ given: [Argument]) throws -> [[UInt32]] { try run(s, on: device.makeComputePipelineState(function: instead ?? function(s)), threads: threads, group: group, report: report, given) }
+    @discardableResult func run(_ s: Shader, on pipeline: any MTLComputePipelineState, threads: MTLSize, group: MTLSize? = nil, report: (any MTLBuffer)? = nil, _ given: [Argument]) throws -> [[UInt32]] {
+        let (bytes, buffers, textures, others) = arguments(s.program, given)
         let commands = queue.makeCommandBuffer()!, encoder = commands.makeComputeCommandEncoder()!
         if let report { encoder.setBuffer(report, offset: 0, index: 1) }
         encoder.setComputePipelineState(pipeline)
         if !bytes.isEmpty { unsafe encoder.setBytes(bytes, length: bytes.count, index: 0) }
         for b in buffers { encoder.useResource(b, usage: [.read, .write]) }
+        for o in others { encoder.useResource(o, usage: .read) }
         for t in textures { encoder.useResource(t, usage: t.usage.contains(.shaderWrite) ? [.read, .write] : .read) }
         encoder.dispatchThreads(threads, threadsPerThreadgroup: group ?? MTLSize(width: min(threads.width, 64), height: 1, depth: 1))
         encoder.endEncoding()

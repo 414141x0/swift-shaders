@@ -58,7 +58,12 @@ struct Signature {
             case .input(let n): return m.type(p.inputs[n].1)
             case .kept: return m.structure((p.tile?.types ?? []).map { m.type($0) }, packed: false)
             case .arguments:
-                let fields = p.fields.map { f in let t = m.type(isBound && f.isBound ? ValueType(.uint64) : f.type); return f.count == 1 ? t : m.array(of: t, f.count) }
+                let fields = p.fields.map { f in
+                    var t = m.type(isBound && f.isBound ? ValueType(.uint64) : f.type)
+                    // The compiler of the driver only finds these in a struct of their own.
+                    if f.kind == .functions || f.kind == .scene { t = m.structure([t], packed: false) }
+                    return f.count == 1 ? t : m.array(of: t, f.count)
+                }
                 return m.pointer(to: m.structure(fields, packed: false), .constant)
             case .bound(let n):
                 let f = p.fields[n], t = m.type(f.type)

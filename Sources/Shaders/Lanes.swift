@@ -67,20 +67,24 @@ extension Vector {
     public typealias Three = Vector<SIMD3<T.Scalar>>
 
     /// Itself with other numbers from lane `first` on.
-    private func with(_ v: Node, from first: Int) -> Vector {
-        let n = Int(v.lanes)
-        var order = 0
-        for i in 0..<Self.count { order |= (i >= first && i < first + n ? 8 + i - first : i) << (4 * i) }
+    private func with(_ v: Node, from first: Int) -> Vector { with(v, at: Array(first..<first + Int(v.lanes))) }
+    /// Itself with other numbers in some lanes, in the order of these.
+    private func with(_ v: Node, at lanes: [Int]) -> Vector {
+        var order = 0x3210 & (1 << (4 * Self.count) - 1)
+        for (k, i) in lanes.enumerated() {
+            precondition(i >= 0 && i < Self.count && !lanes[..<k].contains(i), "each of the lanes is there, and is said once")
+            order = order & ~(15 << (4 * i)) | (8 + k) << (4 * i)
+        }
         // A shuffle takes two of the same width.
-        return Vector(order, of: node, Vector(n == 2 ? 0x1010 : 0x2210, of: v).node)
+        return Vector(order, of: node, Vector(lanes.count == 2 ? 0x1010 : 0x3210, of: v).node)
     }
     private static func order(_ lanes: [Int]) -> Int {
         lanes.indices.reduce(0) { o, i in precondition(lanes[i] >= 0 && lanes[i] < count, "there is no such lane"); return o | lanes[i] << (4 * i) }
     }
     /// Any lanes in any order: `v[1, 2, 3, 0]`. The usual ones have names.
-    public subscript(a: Int, b: Int) -> Two { Two(Self.order([a, b]), of: node) }
-    public subscript(a: Int, b: Int, c: Int) -> Three { Three(Self.order([a, b, c]), of: node) }
-    public subscript(a: Int, b: Int, c: Int, d: Int) -> Vector<SIMD4<T.Scalar>> { Vector<SIMD4<T.Scalar>>(Self.order([a, b, c, d]), of: node) }
+    public subscript(a: Int, b: Int) -> Two { get { Two(Self.order([a, b]), of: node) } set { self = with(newValue.node, at: [a, b]) } }
+    public subscript(a: Int, b: Int, c: Int) -> Three { get { Three(Self.order([a, b, c]), of: node) } set { self = with(newValue.node, at: [a, b, c]) } }
+    public subscript(a: Int, b: Int, c: Int, d: Int) -> Vector<SIMD4<T.Scalar>> { get { Vector<SIMD4<T.Scalar>>(Self.order([a, b, c, d]), of: node) } set { self = with(newValue.node, at: [a, b, c, d]) } }
 
     public var xy: Two { get { Two(0x10, of: node) } set { self = with(newValue.node, from: 0) } }
     public var yx: Two { Two(0x01, of: node) }
@@ -110,6 +114,7 @@ extension Vector {
     public init<S>(_ x: Value<S>, _ yz: Vector<SIMD2<S>>) where T == SIMD3<S> { self.init(lanes: [x, yz.x, yz.y]) }
     public init<S>(_ x: Value<S>, _ y: Value<S>, _ z: Value<S>, _ w: Value<S>) where T == SIMD4<S> { self.init(lanes: [x, y, z, w]) }
     public init<S>(_ x: Value<S>, _ yz: Vector<SIMD2<S>>, _ w: Value<S>) where T == SIMD4<S> { self.init(lanes: [x, yz.x, yz.y, w]) }
+    public init<S>(_ x: Value<S>, _ y: Value<S>, _ zw: Vector<SIMD2<S>>) where T == SIMD4<S> { self.init(lanes: [x, y, zw.x, zw.y]) }
     public init<S>(_ x: Value<S>, _ yzw: Vector<SIMD3<S>>) where T == SIMD4<S> { self.init(lanes: [x, yzw.x, yzw.y, yzw.z]) }
     public init<S>(_ xy: Vector<SIMD2<S>>, _ zw: Vector<SIMD2<S>>) where T == SIMD4<S> { self.init(0x9810, of: xy.node, zw.node) }
     public init<S>(_ xy: Vector<SIMD2<S>>, _ z: Value<S>, _ w: Value<S>) where T == SIMD4<S> { self.init(lanes: [xy.x, xy.y, z, w]) }
