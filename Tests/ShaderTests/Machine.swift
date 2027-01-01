@@ -25,10 +25,11 @@ struct Machine {
     }
 
     /// The struct of arguments, and the buffers in it.
-    func arguments(_ p: Program, _ given: [Argument]) -> (bytes: [UInt8], buffers: [any MTLBuffer], textures: [any MTLTexture]) {
-        var bytes = [UInt8](repeating: 0, count: (p.countsOffset + 4 * p.bufferCount + 15) & ~15), buffers: [any MTLBuffer] = [], textures: [any MTLTexture] = []
+    func arguments(_ p: Program, _ given: [Argument], report: (any MTLBuffer)? = nil) -> (bytes: [UInt8], buffers: [any MTLBuffer], textures: [any MTLTexture]) {
+        var bytes = [UInt8](repeating: 0, count: p.hostBytes), buffers: [any MTLBuffer] = [], textures: [any MTLTexture] = []
         func put(_ x: UInt64, _ n: Int, at i: Int) { for k in 0..<n { bytes[i + k] = UInt8(truncatingIfNeeded: x >> (8 * UInt64(k))) } }
         precondition(given.count == p.fields.reduce(0) { $0 + ($1.kind == .texture ? $1.count : 1) })
+        if p.reports, let report { put(report.gpuAddress, 8, at: p.reportOffset) }
         var i = 0
         for f in p.fields {
             for k in 0..<f.count {
@@ -49,10 +50,13 @@ struct Machine {
     }
 
     /// What is in each buffer afterwards.
-    @discardableResult func run(_ s: Shader, threads: MTLSize, group: MTLSize? = nil, _ given: [Argument]) throws -> [[UInt32]] {
+    @discardableResult func run(_ s: Shader, threads: MTLSize, group: MTLSize? = nil, report: (any MTLBuffer)? = nil, _ given: [Argument]) throws -> [[UInt32]] {
         let pipeline = try device.makeComputePipelineState(function: function(s))
-        let (bytes, buffers, textures) = arguments(s.program, given)
+        // Other tests may have asked for reports meanwhile.
+        let report = report ?? (s.program.reports ? device.makeBuffer(length: 32) : nil)
+        let (bytes, buffers, textures) = arguments(s.program, given, report: report)
         let commands = queue.makeCommandBuffer()!, encoder = commands.makeComputeCommandEncoder()!
+        if let report { encoder.useResource(report, usage: [.read, .write]) }
         encoder.setComputePipelineState(pipeline)
         if !bytes.isEmpty { unsafe encoder.setBytes(bytes, length: bytes.count, index: 0) }
         for b in buffers { encoder.useResource(b, usage: [.read, .write]) }

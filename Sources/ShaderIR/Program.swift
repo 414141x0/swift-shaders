@@ -121,6 +121,12 @@ public struct Program: Sendable {
     /// How many buffers there are; for each the host says behind the arguments how much is in it, in 32 bits.
     public var bufferCount: Int { fields.reduce(0) { $0 + ($1.kind == .reads || $1.kind == .writes ? 1 : 0) } }
     public var countsOffset: Int { (argumentBytes + 3) & ~3 }
+    /// Whether it tells when it was given an index that there isn't. Behind the numbers of the buffers is where it says so then: a pointer to five numbers, of which the
+    /// first is 1 afterwards. Then come the number of the buffer, the index, how much there is, and which thread it was.
+    public var reports = false
+    public var reportOffset: Int { (countsOffset + 4 * bufferCount + 7) & ~7 }
+    /// What the host has to write in all.
+    public var hostBytes: Int { ((reports ? reportOffset + 8 : countsOffset + 4 * bufferCount) + 15) & ~15 }
     public var blockCount = 0
     /// Whether nothing may be computed in another order, and what isn't a number has to stay so.
     public var isPrecise = false

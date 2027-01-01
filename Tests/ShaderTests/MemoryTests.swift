@@ -20,6 +20,20 @@ private struct Thing: BitwiseCopyable { var place: SIMD2<Float>, kind: UInt16, c
         let empty = try Machine.shared.run(s, threads: 1, [floats([]), floats([]), number(1000)])
         #expect(empty[0].allSatisfy { $0 == 0 })
     }
+    /// On request, it says what went wrong first: which buffer, which index, and how much there is.
+    @Test func mistakesAreTold() throws {
+        let m = Machine.shared, report = m.device.makeBuffer(length: 32)!
+        func look(_ far: UInt32) throws -> [UInt32] {
+            Shader.reportsMistakes = true
+            let s = Shader.kernel("told") { p in let x = p.reads(float.self), y = p.reads(float.self), out = p.writes(float.self), far = p.value(uint.self); out[p.own] = x[p.index] + y[far] }
+            Shader.reportsMistakes = false
+            let out = try m.run(s, threads: MTLSize(width: 3, height: 1, depth: 1), report: report, [floats([1, 2, 3]), floats([10, 20]), floats([0, 0, 0]), number(far)])
+            #expect(out[2].floats.prefix(3) == (far == 0 ? [11, 12, 13] : [21, 22, 23]))
+            return unsafe Array(UnsafeRawBufferPointer(start: report.contents(), count: 16).bindMemory(to: UInt32.self))
+        }
+        #expect(try look(0) == [0, 0, 0, 0])
+        #expect(try look(7) == [1, 2, 7, 2])
+    }
     @Test func structs() throws {
         let s = Shader.kernel("structs") { p in
             let things = p.reads(of: Thing.self), out = p.writes(of: Thing.self), t = things[p.index]

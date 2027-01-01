@@ -6,6 +6,9 @@ public import ShaderIR
 /// A program for the GPU, written in Swift.
 public struct Shader: Sendable {
     public let program: Program
+    /// Whether shaders that are written down from now on tell when they were given an index that there isn't, instead of silently taking the last one. That is for
+    /// finding mistakes: it takes time, and it also tells of values that a `select` doesn't take in the end.
+    public static var reportsMistakes: Bool { get { Recording.reports.withLock { $0 } } set { Recording.reports.withLock { $0 = newValue } } }
 
     /// A program that many threads do at once.
     public static func kernel(_ name: String, precise: Bool = false, _ body: (KernelInputs) -> Void) -> Shader {
@@ -88,7 +91,7 @@ extension ShaderInputs {
     fileprivate func buffer(_ kind: Field.Kind, _ type: ValueType, _ stride: Int, each: Int = 0) -> Memory {
         let t = ValueType.pointer(to: type, in: .device)
         let p = Recording.node(t) { $0.field(kind, t, stride: stride, each: each) }
-        return Memory(pointer: p, count: uint(node: Recording.node(.uint) { $0.countOfBuffer() }), stride: stride)
+        return Memory(pointer: p, count: uint(node: Recording.node(.uint) { $0.countOfBuffer() }), stride: stride, number: Recording.with { $0.program.bufferCount - 1 })
     }
     fileprivate func input<V: ShaderValue>(_ i: Input) -> V { V(node: Recording.node(V.shaderType) { $0.input(i, V.shaderType) }) }
 }

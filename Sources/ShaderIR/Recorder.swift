@@ -84,6 +84,9 @@ public struct Recorder: Sendable {
     /// How much is in the buffer whose field was the last one. The host writes that behind the arguments; where that is isn't known before the end.
     public mutating func countOfBuffer() -> Ref { buffers += 1; return argument(.uint, at: -buffers) }
 
+    /// Where the shader tells of an index that there isn't. Where that pointer is isn't known before the end either.
+    public mutating func report() -> Ref { program.reports = true; return argument(.pointer(to: .uint, in: .device), at: Int(Int32.min)) }
+
     public mutating func input(_ i: Input, _ type: ValueType) -> Ref {
         if let n = program.inputs.firstIndex(where: { $0.0 == i }) { return inputs[n] }
         program.inputs.append((i, type))
@@ -217,9 +220,12 @@ public struct Recorder: Sendable {
     public consuming func finished() -> Program {
         finish(with: [])
         // How much is in the buffers comes after the arguments.
-        let counts = program.countsOffset
+        let counts = program.countsOffset, report = program.reportOffset
         for i in program.instructions.indices {
-            if program.instructions[i].op == .address, program.instructions[i].y < 0 { program.instructions[i].y = Int32(counts) - 4 * (program.instructions[i].y + 1) }
+            if program.instructions[i].op == .address, program.instructions[i].y < 0 {
+                let n = Int(program.instructions[i].y)
+                program.instructions[i].y = Int32(n == Int(Int32.min) ? report : counts - 4 * (n + 1))
+            }
             program.instructions[i].a = resolved(program.instructions[i].a)
             program.instructions[i].b = resolved(program.instructions[i].b)
             program.instructions[i].c = resolved(program.instructions[i].c)

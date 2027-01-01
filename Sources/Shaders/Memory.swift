@@ -7,15 +7,29 @@ import ShaderIR
 /// Some memory, and how much there is of it.
 @usableFromInline struct Memory: Sendable {
     let pointer: Node, stride: Int
+    /// Which of the buffers it is, or -1 if it is a room of the shader.
+    let number: Int
     var count: uint
     /// The last one there is. If there are none, the host has made room for one.
-    private let last: uint
+    private let total: uint, last: uint
     private var start: uint?
 
-    init(pointer: Node, count: uint, stride: Int) { self.pointer = pointer; self.count = count; self.stride = stride; last = max(count, 1) - 1 }
+    init(pointer: Node, count: uint, stride: Int, number: Int = -1) { self.pointer = pointer; self.count = count; self.stride = stride; self.number = number; total = count; last = max(count, 1) - 1 }
 
     /// Where one of them is, or a part of it that is `offset` bytes behind its beginning.
-    func address(_ i: uint, _ type: ValueType, offset: Int = 0) -> Node { place(min(start.map { $0 + i } ?? i, last), type, offset) }
+    func address(_ i: uint, _ type: ValueType, offset: Int = 0) -> Node {
+        let i = start.map { $0 + i } ?? i
+        if Shader.reportsMistakes { tell(i) }
+        return place(min(i, last), type, offset)
+    }
+    /// Says that there is no `i`, if there isn't, and if nobody said anything before.
+    private func tell(_ i: uint) {
+        If(i >= total) {
+            let p = Recording.node(.pointer(to: .uint, in: .device)) { $0.report() }
+            func word(_ n: Int) -> Node { Recording.add(.address, p.type, p, y: 4 * n) }
+            If(Atomic<UInt32>(pointer: p).exchange(1) == 0) { for (n, x) in [uint(number + 1), i, count].enumerated() { Recording.add(.store, .nothing, word(n + 1), x.node) } }
+        }
+    }
     /// The same when it is known that there is one.
     func place(_ i: uint, _ type: ValueType, _ offset: Int = 0) -> Node { Recording.add(.address, .pointer(to: type, in: pointer.type.space), pointer, i.node, x: stride, y: offset) }
     /// What is behind `i`, as if nothing were before it.
