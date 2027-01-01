@@ -1,5 +1,6 @@
 import Metal
 import ShaderIR
+import ShaderShapes
 import Shaders
 import Testing
 
@@ -41,6 +42,30 @@ private struct Order: BitwiseCopyable { var left: Float, size: SIMD2<Float>, tin
         func at(_ x: Int, _ y: Int) -> [UInt8] { Array(p[(y * 8 + x) * 4..<(y * 8 + x) * 4 + 4]) }
         // Below the diagonal it is the first triangle, above it the second one, which is red. The right square is blue.
         #expect(at(0, 7) == [0, 16, 0, 255] && at(3, 0) == [255, 223, 0, 255] && at(4, 7) == [0, 16, 255, 255] && at(7, 0) == [255, 223, 255, 255])
+    }
+
+    /// Two patches beside each other and one that isn't there. Their common side bends, and they are cut differently, but each pixel belongs to one of them and only to one.
+    @Test(arguments: [(3, 17, 5), (40, 9, 64), (1, 1, 2)] as [(Float, Float, Float)]) func patches(_ left: Float, _ right: Float, _ common: Float) throws {
+        let p = Patches("bends", of: Corner.self) { o, i in
+            let all: Reads<SIMD4<Float>> = [[4, 7, common, 2], [common, 30, 3, 1], [0, 0, 0, 0]], inside: Reads<Float> = [left, right, 0]
+            return Fineness(sides: all[i], inside: inside[i])
+        } point: { m, i, at in
+            let x = (at.x + float(i)) * 0.5, bend = sin(at.y * 9) * 0.02 * sinpi(x)
+            return (float4((x + bend) * 2 - 1, at.y * 2 - 1, 0, 1), Corner(at: at))
+        }
+        let m = Machine.shared, pixel = Shader.fragment("one", of: Corner.self) { f, c in float4(1, 0, 0, 0) }
+        let d = MTLMeshRenderPipelineDescriptor(), a = d.colorAttachments[0]!
+        d.objectFunction = try m.function(p.object); d.meshFunction = try m.function(p.mesh); d.fragmentFunction = try m.function(pixel); d.payloadMemoryLength = p.object.program.payloadBytes
+        a.pixelFormat = .rgba32Float; a.isBlendingEnabled = true; a.sourceRGBBlendFactor = .one; a.destinationRGBBlendFactor = .one
+        let (pipeline, _) = try m.device.makeRenderPipelineState(descriptor: d, options: []), target = m.texture(.rgba32Float, 64, 64, [.renderTarget, .shaderRead]), pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target; pass.colorAttachments[0].loadAction = .clear; pass.colorAttachments[0].storeAction = .store; pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        let commands = m.queue.makeCommandBuffer()!, encoder = commands.makeRenderCommandEncoder(descriptor: pass)!
+        encoder.setRenderPipelineState(pipeline)
+        encoder.drawMeshThreads(MTLSize(width: 3, height: 1, depth: 1), threadsPerObjectThreadgroup: MTLSize(width: 1, height: 1, depth: 1), threadsPerMeshThreadgroup: MTLSize(width: 81, height: 1, depth: 1))
+        encoder.endEncoding(); commands.commit(); commands.waitUntilCompleted()
+        try #require(commands.error == nil)
+        let times = m.pixels(target, size: 16).withUnsafeBytes { unsafe $0.bindMemory(to: SIMD4<Float>.self).map(\.x) }
+        #expect(times.allSatisfy { $0 == 1 }, "\(times.count { $0 == 0 }) pixels are empty and \(times.count { $0 > 1 }) are drawn twice")
     }
 
     /// Colours for two textures at once, and a depth that the shader decides.
