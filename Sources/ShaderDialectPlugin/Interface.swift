@@ -6,8 +6,8 @@ struct Interface {
     private enum Use: String { case reads, writes, value }
     private struct Argument {
         var name: String, type: String
-        /// What is done with it, and whether it is an array or a texture.
-        var use = Use.value, isArray = false
+        /// What is done with it, and what the program has that owns such a thing.
+        var use = Use.value, owner = ""
     }
     private let name: String, access: String, all: [Piece]
     private var arguments: [Argument] = []
@@ -47,12 +47,17 @@ struct Interface {
             if i < all.count, all[i].isSign("=") { i += 1; _ = skip(&i) } else {
                 guard let word = type.first else { throw Mistake(message: "the type of `\(first.text)` has to be written down", place: first.place) }
                 var a = Argument(name: first.text, type: Rewriter.text(type).trimmed)
-                switch word.text {
-                case "Reads", "Textures": a.use = .reads; a.isArray = true
-                case "Writes", "Shares": a.use = .writes; a.isArray = true
-                case let t where t.hasPrefix("Texture"): a.use = .reads
-                case let t where t.hasPrefix("Canvas"): a.use = .writes
-                default: break
+                /// What is in the angle brackets of the type.
+                let inside = a.type.drop { $0 != "<" }.dropFirst().dropLast(), isPainted = ["Canvas", "MutableTexture"].contains { inside.hasPrefix($0) }
+                (a.use, a.owner) = switch word.text {
+                case "Reads", "Textures", "Handles": (.reads, "GPUUniqueArray<\(a.type).Stored, Device>")
+                case "Writes", "Shares": (.writes, "GPUUniqueArray<\(a.type).Stored, Device>")
+                case "Tensor": (.reads, "GPUUniqueTensor<\(inside), Device>")
+                case "OwnTensor", "MutableTensor": (.writes, "GPUUniqueTensor<\(inside), Device>")
+                case "Layers": (isPainted ? .writes : .reads, "GPUUniqueTexture<Device>")
+                case let t where t.hasPrefix("Texture") || t.hasPrefix("Samples"): (.reads, "GPUUniqueTexture<Device>")
+                case let t where t.hasPrefix("Canvas") || t.hasPrefix("MutableTexture"): (.writes, "GPUUniqueTexture<Device>")
+                default: (.value, "")
                 }
                 arguments.append(a)
             }
@@ -74,7 +79,7 @@ struct Interface {
         guard let owned, arguments.contains(where: { $0.use != .value }) else { return out }
         let parameters = arguments.map { a in
             if a.use == .value { return "\(a.name): \(a.type).Given" }
-            return "\(a.name): \(a.use == .reads ? "borrowing" : "inout") " + (a.isArray ? "GPUUniqueArray<\(a.type).Stored, Device>" : "GPUUniqueTexture<Device>")
+            return "\(a.name): \(a.use == .reads ? "borrowing" : "inout") \(a.owner)"
         }
         out += "    \(access)func callAsFunction<Device: GPUDevice>(\(list(parameters))) -> \(owned) {\n        var __given = GPUAccess()\n"
         for a in arguments { out += "        __given.\(a.use.rawValue)(\(a.use == .writes ? "&" : "")\(a.name))\n" }

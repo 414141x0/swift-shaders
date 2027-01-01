@@ -6,8 +6,8 @@ public import Shaders
 
 /// Whether commands draw, or run kernels.
 public protocol CommandKind: Sendable { static var detail: UInt8 { get } }
-public enum Drawing: CommandKind { public static var detail: UInt8 { 0 } }
-public enum Computing: CommandKind { public static var detail: UInt8 { 1 } }
+public enum Draws: CommandKind { public static var detail: UInt8 { 0 } }
+public enum Dispatches: CommandKind { public static var detail: UInt8 { 1 } }
 
 /// A list of draws that the host has made room for. Each thread writes its own.
 ///
@@ -16,10 +16,10 @@ public enum Computing: CommandKind { public static var detail: UInt8 { 1 } }
 ///     If(isSeen(things[p.index])) {
 ///         draw.use(look); draw.give(things.from(p.index)); draw.corners(36)
 ///     } else: { draw.leave() }
-public typealias DrawList = CommandList<Drawing>
-public typealias DispatchList = CommandList<Computing>
-public typealias DrawPipeline = Pipeline<Drawing>
-public typealias KernelPipeline = Pipeline<Computing>
+public typealias DrawList = CommandList<Draws>
+public typealias DispatchList = CommandList<Dispatches>
+public typealias DrawPipeline = Pipeline<Draws>
+public typealias KernelPipeline = Pipeline<Dispatches>
 
 public struct CommandList<Kind: CommandKind>: ShaderHandle {
     let node: Node
@@ -47,7 +47,7 @@ public struct DrawStages: OptionSet, Sendable {
     public init(rawValue: Int) { self.rawValue = rawValue }
     public static let corners = DrawStages(rawValue: 1), pixels = DrawStages(rawValue: 2), objects = DrawStages(rawValue: 4), meshes = DrawStages(rawValue: 8)
 }
-extension Command where Kind == Drawing {
+extension Command where Kind == Draws {
     public func use(_ p: DrawPipeline) { say(.drawPipeline, [p.node]) }
     /// The struct of all arguments, as the host writes it, for these shaders.
     public func give<T>(_ arguments: Reads<T>, to stages: DrawStages = [.corners, .pixels]) {
@@ -65,7 +65,7 @@ extension Command where Kind == Drawing {
     /// Does nothing.
     public func leave() { say(.leaveDraw) }
 }
-extension Command where Kind == Computing {
+extension Command where Kind == Dispatches {
     public func use(_ p: KernelPipeline) { say(.kernelPipeline, [p.node]) }
     public func give<T>(_ arguments: Reads<T>) { say(.kernelMemory, [bytes(arguments)]) }
     /// Waits until the commands before it are done.

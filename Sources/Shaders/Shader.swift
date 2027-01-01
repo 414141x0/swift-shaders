@@ -60,12 +60,12 @@ public struct Shader: Sendable {
         Shader(name, .object, false, group: group) { Recording.with { $0.program.mostMeshGroups = most }; body(ObjectInputs()); return [] }
     }
     /// A function that other shaders call, and that the GPU chooses by its number: see `Functions`.
-    public static func function<Given: Parts, Result: ShaderValue>(_ name: String, of: Given.Type = Given.self, _ body: @escaping @Sendable (Given) -> Result) -> Shader {
-        Shader(name, .function, false) {
+    public static func function<Given: Parts, Result: ShaderValue>(_ name: String, of: Given.Type = Given.self, _ body: @escaping @Sendable (Given) -> Result) -> ShaderFunction<Given, Result> {
+        ShaderFunction(shader: Shader(name, .function, false) {
             var given = Given(), v = PartVisitor(.reading { n, type in Recording.node(type) { $0.input(.parameter(n), type) } })
             given.visit(&v)
             return [(.result, body(given).node)]
-        }
+        })
     }
 
     private init(_ name: String, _ stage: Stage, _ isPrecise: Bool, group: Int = 0, _ body: @escaping @Sendable () -> [(Output, Node)]) {

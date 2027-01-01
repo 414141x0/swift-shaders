@@ -284,7 +284,7 @@ private struct Kept: Varyings { var hidden = bool(false), name = uint(), layer =
             let all = p.next(Functions<Question, float>.self), x = p.reads(of: Float.self), out = p.writes(float.self), i = p.index
             out[p.own] = all[i % 5](Question(x: float(i), of: x, more: int2(1, -3))) + float(all.count) * 1000
         }
-        let functions = try [double, look, sum].map { try m.function($0) }, d = MTLComputePipelineDescriptor(), linked = MTLLinkedFunctions(), t = MTLVisibleFunctionTableDescriptor()
+        let functions = try [double, look, sum].map { try m.function($0.shader) }, d = MTLComputePipelineDescriptor(), linked = MTLLinkedFunctions(), t = MTLVisibleFunctionTableDescriptor()
         linked.functions = functions; d.computeFunction = try m.function(s); d.linkedFunctions = linked; t.functionCount = 3
         let (pipeline, _) = try m.device.makeComputePipelineState(descriptor: d, options: []), table = pipeline.makeVisibleFunctionTable(descriptor: t)!
         for (i, f) in functions.enumerated() { table.setFunction(pipeline.functionHandle(function: f), index: i) }

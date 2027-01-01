@@ -54,6 +54,9 @@ extension Memory {
 
 // MARK: Functions
 
+/// A function that other shaders call. Its type says what it is given and what it makes, so that no table has one in it that its callers don't expect.
+public struct ShaderFunction<Given: Parts, Result: ShaderValue>: Sendable { public let shader: Shader }
+
 /// Functions that are given `Given` and make `Result` of it, and of which the GPU chooses one: `materials[surface.material](surface)`.
 ///
 /// What is known while a shader is written down is better said with a `switch`: then the compiler sees all of it. This is for functions that come later, or that are so many that no

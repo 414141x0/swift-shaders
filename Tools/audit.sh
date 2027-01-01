@@ -15,7 +15,7 @@ failed=0
 # The program that writes the macros down runs on this machine, and is no part of an app.
 $swiftc -O -swift-version 6 -parse-as-library -module-name ShaderDialectPlugin -o $out/plugin $root/Sources/ShaderDialectPlugin/*.swift
 flags+=(-load-plugin-executable $out/plugin#ShaderDialectPlugin)
-for m in Sync ShaderIR AIR Shaders ShaderDialect ShaderShapes; do
+for m in Sync ShaderIR AIR Shaders ShaderDialect ShaderShapes ShaderRays ShaderTensors ShaderCommands; do
     if [[ $m = Sync ]] { folder=$sync/Sync; more=() } else { folder=$root/Sources/$m; more=(-warnings-as-errors) }
     if $swiftc $flags $more -module-name $m -emit-module -emit-module-path $out/$m.swiftmodule -emit-object -o $out/$m.o $folder/**/*.swift 2> $out/log; then
         print "$m: ok ($(stat -f %z $out/$m.o) bytes)"
