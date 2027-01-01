@@ -75,6 +75,8 @@ public struct ValueType: Equatable, BitwiseCopyable, Sendable {
         case hit, search
         /// Functions of which the GPU chooses one.
         case functions
+        /// Where the GPU writes down what is to be done later, and what does it: for draws if `detail` is 0, for kernels if it is 1.
+        case commands, pipeline
         /// What the corners gave, before it is known where in the pixel it is wanted.
         case between
     }

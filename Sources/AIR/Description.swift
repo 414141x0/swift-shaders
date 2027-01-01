@@ -134,11 +134,16 @@ extension Module {
         case .ofTriangle(let n): ["fragment_input", "user(p\(n))", "flat"]
         case .target: ["render_target"]
         case .parameter: ["visible_input"]
-        case .report: ["buffer", "location_index"]
+        case .coverageLeft: ["sample_mask_in", "post_depth_coverage"]
+        case .report, .tileRoom: ["buffer", "location_index"]
         case .ofTile: []
         }
         var parts: [Part] = [.number(number)] + what.map { .text($0.utf8.last == 0x29 ? $0 : "air." + $0) }
         if input == .report { parts += [.number(1), .number(1), .text("air.read_write"), .text("air.address_space"), .number(1), .text("air.arg_type_size"), .number(4), .text("air.arg_type_align_size"), .number(4)] }
+        if case .tileRoom(let n) = input {
+            let size = type.pointee.byteCount
+            parts += [.number(n), .number(1), .text("air.read_write"), .text("air.address_space"), .number(3), .text("air.arg_type_size"), .number(size), .text("air.arg_type_align_size"), .number(size)]
+        }
         if case .target(let n) = input { parts.append(.number(n)) }
         return about(parts, AIR.name(type))
     }
@@ -155,6 +160,8 @@ extension Module {
             case .value: ("air.indirect_constant", [])
             case .scene: (f.type.detail == 1 ? "air.instance_acceleration_structure" : "air.primitive_acceleration_structure", [.text("air.read")])
             case .functions: ("air.visible_function_table", [.text("air.read")])
+            case .commands: ("air.command_buffer", [])
+            case .pipeline: (f.type.detail == 0 ? "air.render_pipeline_state" : "air.compute_pipeline_state", [])
             }
             let info = about([.number(n), .text(what), .text("air.location_index"), .number(place), .number(1)] + more, type)
             parts += [.number(f.offset), .number(f.type.byteCount), .number(f.count == 1 ? 0 : f.count), .text(type), .text(""), .text("air.indirect_argument"), .node(info)]
@@ -179,6 +186,8 @@ extension AIR {
         case .sampler: return "sampler"
         case .scene: return t.detail == 1 ? "acceleration_structure<instancing>" : "acceleration_structure<>"
         case .functions: return "visible_function_table"
+        case .commands: return "command_buffer"
+        case .pipeline: return t.detail == 0 ? "render_pipeline_state" : "compute_pipeline_state"
         default: return t.lanes == 1 ? number : number + "\(t.lanes)"
         }
     }

@@ -201,6 +201,56 @@ private struct Kept: Varyings { var hidden = bool(false), name = uint(), layer =
         }
     }
 
+    /// Memory of a tile that a kernel fills and that the pixels read, and the samples that are left of a pixel.
+    @Test func roomsOfTiles() throws {
+        let finds = Shader.kernel("finds", group: 256) { t in
+            let all = t.tileRoom(uint.self, count: 4), colors = TileColor<float4>(), i = t.indexInGroup
+            If(i == 0) { all.atomic(1).store(0); all[2 as uint] = t.group.x + 10 * t.group.y }
+            barrier()
+            If(colors[t.pixel].x > 0.5) { all.atomic(1).add(1) }
+        }
+        let paints = Shader.fragment("paints", of: Place.self) { _, v in float4(step(v.at.x + v.at.y, 1), 0, 0, 1) }
+        let reads = Shader.fragment("reads") { f in let all = f.tileRoom(uint.self, count: 4); return float4(float(all[1 as uint]), float(all[2 as uint]), 0, 1) }
+        #expect(finds.program.tileRooms == [0: 16] && reads.program.tileRooms == [0: 16])
+        let p = Pass(size: 32, tile: 16), d = MTLTileRenderPipelineDescriptor()
+        p.d.threadgroupMemoryLength = 16
+        d.tileFunction = try p.m.function(finds); d.colorAttachments[0].pixelFormat = .rgba32Float; d.threadgroupSizeMatchesTileSize = true
+        let kernel = unsafe try p.m.device.makeRenderPipelineState(tileDescriptor: d, options: [], reflection: nil)
+        try p.run { e in
+            e.setThreadgroupMemoryLength(16, offset: 0, index: 0)
+            try p.draw(.init(vertex: Self.everywhere, fragment: paints), on: e)
+            e.setRenderPipelineState(kernel); e.dispatchThreadsPerTile(MTLSize(width: 16, height: 16, depth: 1))
+            try p.draw(.init(vertex: Self.everywhere, fragment: reads), on: e)
+        }
+        let all = p.floats(p.colors[0]), counts = [all[0], all[16], all[16 * 32], all[16 * 32 + 16]]
+        #expect(counts.map(\.y) == [0, 1, 10, 11])
+        // Of the tiles, two are cut in half, one is full and one is empty.
+        #expect(counts.map(\.x).sorted() == [0, 120, 120, 256] || counts.map(\.x).sorted() == [0, 136, 136, 256])
+    }
+    @Test func samplesThatAreLeft() throws {
+        let p = Pass(samples: 4, depth: true), near = MTLDepthStencilDescriptor()
+        near.depthCompareFunction = .less; near.isDepthWriteEnabled = true
+        let state = p.m.device.makeDepthStencilState(descriptor: near)!
+        let slope = Shader.vertex("slope") { v in let at = Self.corner(v); return float4(at.x * 2.1 - 1, at.y * 2 - 1.1, 0.1, 1) }, all = Shader.vertex("all") { v in let at = Self.corner(v); return float4(at * 2 - 1, 0.2, 1) }
+        let black = Shader.fragment("black") { _ in float4(0, 0, 0, 1) }, count = Shader.fragment("count") { f in float4(float(f.coverageLeft), 1, 0, 1) }
+        #expect(count.program.testsFirst)
+        try p.run { e in
+            try p.draw(.init(vertex: slope, fragment: black, type: .triangle, count: 3, depth: state), on: e)
+            try p.draw(.init(vertex: all, fragment: count, depth: state), on: e)
+        }
+        // A sample that has the colour of the second draw says which samples it was for.
+        let reads = Shader.kernel("samples") { k in
+            let t = k.next(TextureSamples<Float>.self), out = k.writes(float2.self), at = uint2(k.index % 8, k.index / 8)
+            @Local var mask = uint(0); @Local var said = float(0)
+            for s in 0..<4 { let c = t[at, sample: uint(UInt32(s))]; If(c.y > 0) { mask |= uint(UInt32(1 << s)); said = c.x } }
+            out[k.own] = float2(float(mask), said)
+        }
+        let out = try p.m.run(reads, threads: 64, [.texture(p.colors[0]), floats([Float](repeating: 0, count: 128))])[0].floats
+        var partly = 0
+        for i in 0..<64 { #expect(out[2 * i] == out[2 * i + 1]); if out[2 * i] > 0 && out[2 * i] < 15 { partly += 1 } }
+        #expect(partly > 3)
+    }
+
     /// Lines and points of a mesh shader, of which some are left out.
     @Test(arguments: [MeshKind.lines, .points, .triangles]) func meshes(_ kind: MeshKind) throws {
         let p = Pass(layers: 2), n = UInt32(kind == .points ? 1 : kind == .lines ? 2 : 3)

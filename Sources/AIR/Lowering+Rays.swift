@@ -6,9 +6,9 @@ import ShaderIR
 /// What a ray has to find out, and what it goes through. It is a part of the name of each function.
 struct RayTags: OptionSet {
     var rawValue: UInt8
-    static let scene = RayTags(rawValue: 1), triangle = RayTags(rawValue: 2), curve = RayTags(rawValue: 4), world = RayTags(rawValue: 8), time = RayTags(rawValue: 16)
+    static let scene = RayTags(rawValue: 1), triangle = RayTags(rawValue: 2), curve = RayTags(rawValue: 4), world = RayTags(rawValue: 8), time = RayTags(rawValue: 16), deep = RayTags(rawValue: 32)
     var name: String {
-        (contains(.scene) ? ".instancing" : "") + (contains(.triangle) ? ".triangle_data" : "") + (contains(.curve) ? ".curve_data" : "") + (contains(.world) ? ".world_space_data" : "")
+        (contains(.deep) ? ".multi_level_instancing" : contains(.scene) ? ".instancing" : "") + (contains(.triangle) ? ".triangle_data" : "") + (contains(.curve) ? ".curve_data" : "") + (contains(.world) ? ".world_space_data" : "")
             + (contains(.time) ? contains(.scene) ? ".primitive_motion.instance_motion" : ".primitive_motion" : "")
     }
 }
@@ -18,22 +18,31 @@ extension Lowering {
     mutating func prepareRays(_ m: inout Module) {
         for (n, i) in program.instructions.enumerated() where i.op == .trace || i.op == .search {
             var tags: RayTags = type(i.a).detail == 1 ? .scene : []
-            if i.op == .trace, RayRules(bits: program.constants[i.b.index].uint).hasTime { tags.insert(.time) }
+            let rules = RayRules(bits: program.constants[i.b.index].uint)
+            if i.op == .trace, rules.hasTime { tags.insert(.time) }
+            if rules.levels > 1 { tags.insert(.deep) }
             questions[n] = tags
         }
         guard !questions.isEmpty else { return }
         for i in program.instructions where i.op == .rayFact {
+            if let fact = RayFact(rawValue: i.x), wanted[i.a.index]?.contains(fact) != true { wanted[i.a.index, default: []].append(fact) }
             switch RayFact(rawValue: i.x) ?? .kind {
             case .place, .isFront: questions[i.a.index]?.insert(.triangle)
             case .alongCurve: questions[i.a.index]?.insert(.curve)
             case .toObject0, .toObject1, .toObject2, .toObject3, .toWorld0, .toWorld1, .toWorld2, .toWorld3: if program.instructions[i.a.index].op == .trace { questions[i.a.index]?.insert(.world) }
-            case .kind, .distance, .curveDistance, .primitive, .geometry, .data, .instance, .label, .origin, .direction, .isOpen: break
+            case .kind, .distance, .curveDistance, .primitive, .geometry, .data, .instance, .label, .depth, .origin, .direction, .isOpen: break
             }
         }
-        for n in searches { values[n] = call(m.declared(rayKey(.search, 1, n), .changes, m.type(ValueType(form: .search)), []) { [name = questions[n]?.name ?? ""] in "air.allocate_intersection_query" + name }, []) }
+        for n in searches { values[n] = call(m.declared(rayKey(.search, 1, n), .changes, m.type(ValueType(form: .search)), levels(n, &m).0) { [name = questions[n]?.name ?? ""] in "air.allocate_intersection_query" + name }, levels(n, &m).1) }
     }
     mutating func finishRays(_ m: inout Module) {
         for n in searches { _ = call(m.declared(rayKey(.search, 2, n), .changes, m.type(.nothing), [m.type(ValueType(form: .search))]) { [name = questions[n]?.name ?? ""] in "air.deallocate_intersection_query" + name }, [values[n]], makesValue: false) }
+    }
+    /// How many scenes can be inside of each other, for functions that want to know.
+    private func levels(_ n: Int, _ m: inout Module) -> ([Int], [Value]) {
+        guard questions[n]?.contains(.deep) == true else { return ([], []) }
+        let small = ValueType(.uint8), i = program.instructions[n]
+        return ([m.type(small)], [m.constant(Constant(small, [UInt64(RayRules(bits: program.constants[i.b.index].uint).levels), 0, 0, 0]))])
     }
     private var searches: [Int] { program.instructions.indices.filter { program.instructions[$0].op == .search } }
     private func rayKey(_ op: Op, _ what: Int, _ n: Int) -> UInt64 { UInt64(op.rawValue) << 56 | UInt64(what) << 48 | UInt64(questions[n]?.rawValue ?? 0) << 40 }
@@ -44,13 +53,18 @@ extension Lowering {
         switch i.op {
         case .trace, .search:
             let tags = questions[number] ?? [], isSearch = i.op == .search
-            var (types, values) = follow(i, tags, isSearch, &m)
-            if !isSearch { return call(m.declared(rayKey(.trace, 0, number), .changes, hit(tags, &m), types) { "air.intersect" + tags.name }, values) }
+            var (types, values) = follow(i, number, tags, isSearch, &m)
+            if !isSearch {
+                let all = call(m.declared(rayKey(.trace, 0, number), .changes, hit(tags, &m), types) { "air.intersect" + tags.name }, values)
+                for f in wanted[number] ?? [] { if let p = place(of: f, tags) { let v = field(all, p); found[[number, p]] = f == .depth ? cast(1, v, m.type(.uint)) : v } }
+                if tags.contains(.deep) { ways[number] = ways[number]?.map { copied($0, Int(RayRules(bits: program.constants[i.b.index].uint).levels), &m) } }
+                return all
+            }
             types.insert(query, at: 0); values.insert(self.values[number], at: 0)
             _ = call(m.declared(rayKey(.search, 0, number), .changes, none, types) { "air.reset_intersection_query" + tags.name }, values, makesValue: false)
             return self.values[number]
         case .step:
-            return call(m.declared(rayKey(.step, 0, i.a.index), .changes, m.type(.bool), [query]) { [name = questions[i.a.index]?.name ?? ""] in "air.next_intersection_query" + name }, [value(i.a, &m)])
+            return call(m.declared(rayKey(.step, 0, i.a.index), .changes, m.type(.bool), [query] + levels(i.a.index, &m).0) { [name = questions[i.a.index]?.name ?? ""] in "air.next_intersection_query" + name }, [value(i.a, &m)] + levels(i.a.index, &m).1)
         case .answer:
             let what = RayAnswer(rawValue: i.x) ?? .stop, hasPlace = what == .box
             let f = m.declared(rayKey(.answer, Int(i.x), i.a.index), .changes, none, hasPlace ? [query, m.type(ValueType(.float))] : [query]) { [name = questions[i.a.index]?.name ?? ""] in
@@ -61,8 +75,15 @@ extension Lowering {
         }
     }
 
+    /// The same numbers in other memory. The next ray writes where the GPU has put those of this one, though nobody says so.
+    private mutating func copied(_ p: Value, _ count: Int, _ m: inout Module) -> Value {
+        let u = m.type(.uint), whole = m.array(of: u, count), q = address(whole, room(whole, alignment: 4, &m), [m.wide(0), m.wide(0)])
+        for k in 0..<count { store(load(.uint, address(u, p, [m.wide(k)]), &m), .uint, at: address(u, q, [m.wide(k)])) }
+        return q
+    }
+
     /// What the GPU is told about a ray. The operands are where it begins, its direction, the nearest and the farthest place, a mask and a time.
-    private mutating func follow(_ i: Instruction, _ tags: RayTags, _ isSearch: Bool, _ m: inout Module) -> ([Int], [Value]) {
+    private mutating func follow(_ i: Instruction, _ number: Int, _ tags: RayTags, _ isSearch: Bool, _ m: inout Module) -> ([Int], [Value]) {
         let r = RayRules(bits: program.constants[i.b.index].uint), scene = type(i.a), isScene = tags.contains(.scene)
         let three = m.type(ValueType(.float, 3)), float = m.type(ValueType(.float)), u = m.type(.uint), flag = m.type(.bool)
         var types = [three, three, float, float, m.type(scene)], values = (0..<4).map { value(operand(i, $0), &m) } + [value(i.a, &m)]
@@ -75,6 +96,13 @@ extension Lowering {
             add(table, call(m.declared(1 << 45, .none, table, []) { "air.get_null_intersection_function_table" }, []))
             add(m.type(bytes), m.zero(bytes))
             add(m.type(ValueType(.int64)), m.wide(0))
+            if tags.contains(.deep) {
+                // Which instances lead there, and the numbers that the host gave them, come back in memory.
+                let (t, v) = levels(number, &m), whole = m.array(of: u, Int(r.levels)), one = m.type(.pointer(to: .uint, in: .thread))
+                add(t[0], v[0])
+                for _ in 0..<2 { add(one, address(whole, room(whole, alignment: 4, &m), [m.wide(0), m.wide(0)])) }
+                ways[number] = values.suffix(2)
+            }
         }
         for x in [r.isFrontCounterclockwise ? 1 : 0, r.unseenSide.rawValue, r.unseen.rawValue, r.unseenOpacity.rawValue, r.opacity.rawValue, r.has.rawValue] { add(u, m.int(Int(x))) }
         // Nothing is said about which curves there are.
@@ -88,37 +116,45 @@ extension Lowering {
     private func hit(_ tags: RayTags, _ m: inout Module) -> Int {
         let u = m.type(.uint), float = m.type(ValueType(.float)), three = m.type(ValueType(.float, 3))
         var all = [u, float, u, u, m.type(.pointer(to: ValueType(.uint8), in: .device))]
-        if tags.contains(.scene) { all += [u, u] }
+        if tags.contains(.deep) { all.append(m.type(ValueType(.uint8))) } else if tags.contains(.scene) { all += [u, u] }
         if tags.contains(.triangle) { all += [m.type(ValueType(.float, 2)), m.type(.bool)] }
         if tags.contains(.curve) { all.append(float) }
         if tags.contains(.world) { all += [Int](repeating: three, count: 8) }
         return m.structure(all, packed: false)
     }
-    /// A part of that struct.
-    private mutating func found(_ i: Instruction, _ m: inout Module) -> Value {
-        let tags = questions[i.a.index] ?? [], instance = 5, triangle = instance + (tags.contains(.scene) ? 2 : 0), curve = triangle + (tags.contains(.triangle) ? 2 : 0), world = curve + (tags.contains(.curve) ? 1 : 0)
-        let fact = RayFact(rawValue: i.x) ?? .kind
-        let place = switch fact {
+    /// Which part of that struct says it, if one does.
+    private func place(of fact: RayFact, _ tags: RayTags) -> Int? {
+        let instance = 5, triangle = instance + (tags.contains(.deep) ? 1 : tags.contains(.scene) ? 2 : 0), curve = triangle + (tags.contains(.triangle) ? 2 : 0), world = curve + (tags.contains(.curve) ? 1 : 0)
+        return switch fact {
         case .kind: 0
         case .distance: 1
         case .primitive: 2
         case .geometry: 3
         case .data: 4
-        case .instance: instance
-        case .label: instance + 1
+        case .instance: tags.contains(.deep) ? nil : instance
+        case .label: tags.contains(.deep) ? nil : instance + 1
+        case .depth: instance
         case .place: triangle
         case .isFront: triangle + 1
         case .alongCurve: curve
         case .toObject0, .toObject1, .toObject2, .toObject3, .toWorld0, .toWorld1, .toWorld2, .toWorld3: world + Int(fact.rawValue - RayFact.toObject0.rawValue)
-        case .curveDistance, .origin, .direction, .isOpen: preconditionFailure("only a candidate knows that")
+        case .curveDistance, .origin, .direction, .isOpen: nil
         }
-        return field(value(i.a, &m), place)
+    }
+    private mutating func found(_ i: Instruction, _ m: inout Module) -> Value {
+        let fact = RayFact(rawValue: i.x) ?? .kind
+        if let way = ways[i.a.index], fact == .instance || fact == .label { return load(.uint, address(m.type(.uint), way[fact == .instance ? 0 : 1], [cast(1, value(i.b, &m), m.type(ValueType(.uint64)))]), &m) }
+        guard let p = place(of: fact, questions[i.a.index] ?? []), let v = found[[i.a.index, p]] else { preconditionFailure("only a candidate knows that") }
+        return v
     }
 
     /// A question to a search that goes on: about the candidate, or about what was taken last.
     private mutating func asked(_ i: Instruction, _ m: inout Module) -> Value {
         let fact = RayFact(rawValue: i.x) ?? .kind, isCandidate = i.y == 1, who = isCandidate ? "candidate" : "committed", tags = questions[i.a.index]?.name ?? "", query = m.type(ValueType(form: .search))
-        func ask(_ name: String, _ t: Int, as fact: RayFact? = nil, _ m: inout Module) -> Value { call(m.declared(rayKey(.rayFact, Int(fact?.rawValue ?? i.x) << 1 | (isCandidate ? 1 : 0), i.a.index), .reads, t, [query]) { "air." + name + "_intersection_query" + tags }, [value(i.a, &m)]) }
+        let level = i.b == .none ? [] : [value(i.b, &m)]
+        func ask(_ name: String, _ t: Int, as fact: RayFact? = nil, _ m: inout Module) -> Value {
+            call(m.declared(rayKey(.rayFact, Int(fact?.rawValue ?? i.x) << 1 | (isCandidate ? 1 : 0), i.a.index), .reads, t, [query] + level.map { _ in m.type(.uint) }) { "air." + name + "_intersection_query" + tags }, [value(i.a, &m)] + level)
+        }
         let t = m.type(i.type)
         switch fact {
         case .kind: return ask("get_\(who)_intersection_type", t, &m)
@@ -127,6 +163,7 @@ extension Lowering {
         case .primitive: return ask("get_\(who)_primitive_id", t, &m)
         case .geometry: return ask("get_\(who)_geometry_id", t, &m)
         case .data: return ask("get_\(who)_primitive_data", t, &m)
+        case .depth: return cast(1, ask("get_\(who)_instance_count", m.type(ValueType(.uint8)), &m), t)
         case .instance: return ask("get_\(who)_instance_id", t, &m)
         case .label: return ask("get_\(who)_user_instance_id", t, &m)
         case .place: return ask("get_\(who)_triangle_barycentric_coord", t, &m)

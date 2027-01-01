@@ -11,7 +11,7 @@ public protocol ShaderHandle: ShaderArgument {
 extension ShaderHandle {
     public init(from inputs: some ShaderInputs) { self.init(handle: Recording.add(.handle, Self.handleType, x: Recording.with { $0.handles(Self.handleType.fieldKind, Self.handleType, count: 1) })) }
 }
-extension ValueType { var fieldKind: Field.Kind { switch form { case .sampler: .sampler; case .scene: .scene; case .functions: .functions; default: .texture } } }
+extension ValueType { var fieldKind: Field.Kind { switch form { case .sampler: .sampler; case .scene: .scene; case .functions: .functions; case .commands: .commands; case .pipeline: .pipeline; default: .texture } } }
 
 /// The number that stands for a texture, a sampler or a scene, as the host writes it into its own structs: `struct Material { var colour: Stored<Texture<Float16>>; … }`.
 /// A shader finds the texture itself there: `materials[i].colour.sample(place)`.

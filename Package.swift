@@ -14,6 +14,7 @@ let package = Package(
         .library(name: "ShaderShapes", targets: ["ShaderShapes"]),
         .library(name: "ShaderRays", targets: ["ShaderRays"]),
         .library(name: "ShaderTensors", targets: ["ShaderTensors"]),
+        .library(name: "ShaderCommands", targets: ["ShaderCommands"]),
         .library(name: "ShaderIR", targets: ["ShaderIR"]),
         .library(name: "AIR", targets: ["AIR"]),
     ],
@@ -27,6 +28,7 @@ let package = Package(
         .target(name: "ShaderShapes", dependencies: ["Shaders", "ShaderDialect"], swiftSettings: settings),
         .target(name: "ShaderRays", dependencies: ["Shaders"], swiftSettings: settings),
         .target(name: "ShaderTensors", dependencies: ["Shaders"], swiftSettings: settings),
-        .testTarget(name: "ShaderTests", dependencies: ["Shaders", "ShaderDialect", "ShaderShapes", "ShaderRays", "ShaderTensors", "AIR"], swiftSettings: settings),
+        .target(name: "ShaderCommands", dependencies: ["Shaders"], swiftSettings: settings),
+        .testTarget(name: "ShaderTests", dependencies: ["Shaders", "ShaderDialect", "ShaderShapes", "ShaderRays", "ShaderTensors", "ShaderCommands", "AIR"], swiftSettings: settings),
     ]
 )

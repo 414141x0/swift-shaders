@@ -18,6 +18,8 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
     case address
     /// `y` is what the place is a multiple of, if that is less than the size. `b` of `load` is whoever writes there before, if nobody else needs it.
     case load, store
+    /// Where the first number of `Program.tables[x]` is.
+    case table
     /// `x` is an `AtomicKind`; `a` a pointer, `b` the operand, `c` what a comparison expects.
     case atomic
     /// Room for `x` numbers of a thread, or of a group of threads.
@@ -28,6 +30,8 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
     case handle
     // Textures. `a` is the texture; `x` and `y` say where the other operands are. `b` of `sample` is a `Look`, and `c` what a depth is compared with.
     case sample, readTexture, writeTexture
+    /// Whether all that `a` has looked at is in memory, of a texture that is only there in parts.
+    case isThere
     /// `x` is a `TextureFact`. `b` is a level, or a sampler, and `c` the place where that one looks.
     case textureFact
     /// One number of a pixel that many threads can change. `x` and `y` say where the place, the layer, the operand and what is expected are, `b` is an `AtomicKind`.
@@ -43,6 +47,9 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
     case rayFact
     /// How many there are in a scene.
     case sceneCount
+    // What the GPU is to do later.
+    /// Says something about command `b` of the list `a`. `c` is a known `CommandPart`.
+    case command
     // Functions that the GPU chooses.
     /// Function `b` of the table `a`, with the operands. `c` says for each of its types what it is.
     case invoke
@@ -57,6 +64,8 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
     case setMesh, payload
     // Threads.
     case barrier, discard
+    /// Writes a line for the host: `Program.texts[c]`, with the operands where it says so. A single fraction goes as the bits of one with 64, in two numbers, since GPUs don't have those.
+    case note
     /// Nothing moves across it. `x` is which memory, `y` an `Order` and, times 8, a `Reach`.
     case fence
     // Blocks. `x` is a label; a branch goes to `x` if `a`, else to `y`.
@@ -66,9 +75,9 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
 
     /// Whether it does something besides making a value.
     @inlinable public var hasEffect: Bool {
-        switch self { case .store, .atomic, .writeTexture, .textureAtomic, .textureFence, .search, .step, .answer, .invoke, .writeTarget, .setMesh, .barrier, .fence, .discard, .block, .jump, .branch, .choose, .leave: true; default: false }
+        switch self { case .store, .atomic, .writeTexture, .textureAtomic, .textureFence, .search, .step, .answer, .command, .invoke, .note, .writeTarget, .setMesh, .barrier, .fence, .discard, .block, .jump, .branch, .choose, .leave: true; default: false }
     }
-    @inlinable public var takesMany: Bool { switch self { case .phi, .leave, .sample, .readTexture, .writeTexture, .textureAtomic, .trace, .search, .invoke: true; default: false } }
+    @inlinable public var takesMany: Bool { switch self { case .phi, .leave, .sample, .readTexture, .writeTexture, .textureAtomic, .trace, .search, .command, .invoke, .note: true; default: false } }
 }
 
 public enum Function: UInt8, BitwiseCopyable, Sendable {
@@ -114,6 +123,12 @@ public enum Packing: Int32, CaseIterable, BitwiseCopyable, Sendable { case unorm
 /// How a texture is looked at: which of its levels fits, a certain one, so many more than fits, the one that fits such steps, or four pixels at once.
 public enum Look: UInt32, BitwiseCopyable, Sendable { case fitting, level, bias, steps, gather }
 
+/// What a command is told. Those with a stage give it memory, others say which pipeline it runs, and then there is what it does in the end.
+public enum CommandPart: UInt32, CaseIterable, BitwiseCopyable, Sendable {
+    case leaveDraw, drawPipeline, vertexMemory, fragmentMemory, objectMemory, meshMemory, draw, drawIndexed, drawMeshes
+    case leaveKernel, kernelPipeline, kernelMemory, wait, dispatchThreads, dispatchGroups
+}
+
 public enum MeshPart: Int32, BitwiseCopyable, Sendable { case position, cornerData, index, triangleData, triangleCount, gridSize, clip, pointSize, layer, viewport, isHidden, number }
 
 public enum AtomicKind: Int32, BitwiseCopyable, Sendable { case load, store, exchange, compareExchange, add, subtract, min, max, and, or, xor }
@@ -145,21 +160,24 @@ public struct RayRules: Equatable, BitwiseCopyable, Sendable {
     /// Whether anything ends the ray, and whether nothing in the scene was moved from where it was built.
     public var endsAnywhere = false, isInPlace = false
     public var hasTime = false
+    /// How many scenes can be inside of each other, from 1 to 16.
+    public var levels: UInt32 = 1
     @inlinable public init() {}
     @inlinable public var bits: UInt32 {
         let sides = (isFrontCounterclockwise ? 1 : 0) | unseenSide.rawValue << 1 | has.rawValue << 3 | unseen.rawValue << 6
-        return sides | unseenOpacity.rawValue << 9 | opacity.rawValue << 11 | (endsAnywhere ? 1 << 13 : 0) | (isInPlace ? 1 << 14 : 0) | (hasTime ? 1 << 15 : 0)
+        return sides | unseenOpacity.rawValue << 9 | opacity.rawValue << 11 | (endsAnywhere ? 1 << 13 : 0) | (isInPlace ? 1 << 14 : 0) | (hasTime ? 1 << 15 : 0) | levels << 16
     }
     @inlinable public init(bits b: UInt32) {
         isFrontCounterclockwise = b & 1 != 0; unseenSide = Side(rawValue: b >> 1 & 3) ?? .none
         has = Kinds(rawValue: b >> 3 & 7); unseen = Kinds(rawValue: b >> 6 & 7)
         unseenOpacity = Opacity(rawValue: b >> 9 & 3) ?? .asBuilt; opacity = Opacity(rawValue: b >> 11 & 3) ?? .asBuilt
-        endsAnywhere = b & 1 << 13 != 0; isInPlace = b & 1 << 14 != 0; hasTime = b & 1 << 15 != 0
+        endsAnywhere = b & 1 << 13 != 0; isInPlace = b & 1 << 14 != 0; hasTime = b & 1 << 15 != 0; levels = b >> 16 & 31
     }
 }
 /// What can be asked about a hit. What nobody asks for isn't worked out.
 public enum RayFact: Int32, BitwiseCopyable, Sendable {
-    case kind, distance, primitive, geometry, data, instance, label, place, isFront
+    /// `b` of `instance` and `label` is the level, if there are several, and `depth` how many of them lead to what was hit.
+    case kind, distance, primitive, geometry, data, instance, label, depth, place, isFront
     /// The columns of two matrices.
     case toObject0, toObject1, toObject2, toObject3, toWorld0, toWorld1, toWorld2, toWorld3
     case alongCurve, origin, direction
@@ -200,6 +218,10 @@ public enum Input: Equatable, Sendable {
     case frontFacing, pointCoordinate, sampleIndex
     /// How near it is to each corner, which triangle it is, which samples of the pixel it covers, and where it is drawn.
     case barycentric(Spot), primitive, coverage, layer, viewport
+    /// The same, without the samples that are hidden.
+    case coverageLeft
+    /// Memory `n` of the tile that the pixel or the thread is on: see `Program.tileRooms`.
+    case tileRoom(Int)
     /// What an earlier shader left in the memory of the pixel: value `n` of it.
     case ofTile(Int)
     /// What the corners gave, by number, and what a mesh shader gave for the whole triangle.
@@ -246,7 +268,7 @@ public struct Blend: Equatable, Sendable {
 
 /// What is in the struct of all arguments. After the pointer of each buffer there is a field that says how much is in it, in 32 bits.
 public struct Field: Equatable, Sendable {
-    public enum Kind: UInt8, Sendable { case reads, writes, value, texture, sampler, scene, functions }
+    public enum Kind: UInt8, Sendable { case reads, writes, value, texture, sampler, scene, functions, commands, pipeline }
     public var kind: Kind, type: ValueType, offset: Int
     /// How many there are, and how far one is from the next in the memory that a buffer's pointer points to.
     public var count: Int, stride: Int
@@ -263,6 +285,14 @@ public struct Program: Sendable {
     public var instructions: [Instruction] = [], operands: [Ref] = [], constants: [Constant] = []
     public var inputs: [(Input, ValueType)] = [], outputs: [(Output, ValueType)] = []
     public var fields: [Field] = []
+    /// Numbers that the program brings along, all lanes one after the other.
+    public struct Table: Equatable, Sendable {
+        public var type: ValueType, bits: [UInt64]
+        public init(_ type: ValueType, _ bits: [UInt64]) { self.type = type; self.bits = bits }
+    }
+    public var tables: [Table] = [], texts: [String] = []
+    /// How many bytes of each memory of a tile the program knows, by its number. The host has to give as much to all that are drawn there.
+    public var tileRooms: [Int: Int] = [:]
     /// How many bytes the struct of arguments has.
     public var argumentBytes = 0
     /// What the host has to write in all.

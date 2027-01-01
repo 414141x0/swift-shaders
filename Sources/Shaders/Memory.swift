@@ -86,6 +86,20 @@ extension Reads where T: HostValue {
     public subscript<I: HostInteger>(i: Value<I>) -> T.Shader { @_disfavoredOverload get { self[uint(i)] } }
 }
 
+/// Numbers that the program brings along itself: `let weights: Reads<Float> = [0.06, 0.24, 0.4, 0.24, 0.06]`. They are for a few hundred bytes that never change.
+extension Reads: ExpressibleByArrayLiteral where T: HostValue {
+    public init(known all: [T]) {
+        precondition(!all.isEmpty, "a table has at least one number")
+        let lanes = Int(T.shaderType.lanes), table = Program.Table(T.shaderType, all.flatMap { x in (0..<lanes).map { x.shaderBits[$0] } })
+        let number = Recording.with { r in
+            if let n = r.program.tables.firstIndex(of: table) { return n }
+            r.program.tables.append(table)
+            return r.program.tables.count - 1
+        }
+        self.init(memory: Memory(pointer: Recording.add(.table, .pointer(to: T.shaderType, in: .constant), x: number), count: uint(all.count), stride: T.shaderType.byteCount))
+    }
+    public init(arrayLiteral all: T...) { self.init(known: all) }
+}
 extension Reads where T: HostNumber {
     /// Two to four numbers from `i` on, as they lie one after the other: `heights[i, as: float4.self]`. If there aren't as many behind it, it is the last ones.
     public subscript<V: HostVector>(i: uint, as type: Vector<V>.Type) -> Vector<V> where V.Scalar == T { memory.several(i) }
@@ -246,6 +260,21 @@ public struct BarrierMemory: OptionSet, Sendable {
 
 /// `count` values that only this thread has. What is in them at first isn't known.
 public func room<V: StoredValue>(_ type: V.Type, count: Int) -> Shares<V.Host> { made(.room, count) }
+extension FragmentInputs {
+    /// Memory of the tile that the pixel is on, which stays from one shader to the next as long as a picture is drawn: a kernel for tiles finds the lights of each, and the pixels read which.
+    /// Nothing of it goes to other memory. Who knows the same `number` shares it.
+    public func tileRoom<V: StoredValue>(_ type: V.Type, count: Int, number: Int = 0) -> Shares<V.Host> { tileMemory(count, number) }
+}
+extension KernelInputs {
+    /// For a kernel that runs for each tile: memory that it shares with the shaders that draw there.
+    public func tileRoom<V: StoredValue>(_ type: V.Type, count: Int, number: Int = 0) -> Shares<V.Host> { tileMemory(count, number) }
+}
+private func tileMemory<T: HostValue>(_ count: Int, _ number: Int) -> Shares<T> {
+    precondition(count > 0 && 0..<31 ~= number, "a tile has up to 31 rooms, each with space for at least one")
+    let t = ValueType.pointer(to: T.shaderType, in: .group), size = T.shaderType.byteCount
+    let p = Recording.node(t) { r in r.program.tileRooms[number] = max(r.program.tileRooms[number] ?? 0, (count * size + 15) & ~15); return r.input(.tileRoom(number), t) }
+    return Shares(memory: Memory(pointer: p, count: uint(count), stride: size))
+}
 /// `count` values that all threads of a group have.
 public func groupRoom<V: StoredValue>(_ type: V.Type, count: Int) -> Shares<V.Host> { made(.groupRoom, count) }
 private func made<T: HostValue>(_ op: Op, _ count: Int) -> Shares<T> {

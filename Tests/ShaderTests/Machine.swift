@@ -14,7 +14,8 @@ func value(_ x: Float) -> Argument { .value([x.bitPattern]) }
 func number(_ x: UInt32) -> Argument { .value([x]) }
 
 struct Machine {
-    let device: any MTLDevice, queue: any MTLCommandQueue
+    let device: any MTLDevice
+    var queue: any MTLCommandQueue
     static let shared = Machine()
     init() { device = MTLCreateSystemDefaultDevice()!; queue = device.makeCommandQueue()! }
 

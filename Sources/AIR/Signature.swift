@@ -61,7 +61,7 @@ struct Signature {
                 let fields = p.fields.map { f in
                     var t = m.type(isBound && f.isBound ? ValueType(.uint64) : f.type)
                     // The compiler of the driver only finds these in a struct of their own.
-                    if f.kind == .functions || f.kind == .scene { t = m.structure([t], packed: false) }
+                    if [.functions, .scene, .commands, .pipeline].contains(f.kind) { t = m.structure([t], packed: false) }
                     return f.count == 1 ? t : m.array(of: t, f.count)
                 }
                 return m.pointer(to: m.structure(fields, packed: false), .constant)

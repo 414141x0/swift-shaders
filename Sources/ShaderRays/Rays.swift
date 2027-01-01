@@ -34,21 +34,26 @@ public struct Ray: Sendable {
 }
 
 /// Whether rays go through one shape or through many, each at a place of its own.
-public protocol RayLevel: Sendable { static var detail: UInt8 { get } }
-public enum OneShape: RayLevel { public static var detail: UInt8 { 0 } }
-public enum ManyShapes: RayLevel { public static var detail: UInt8 { 1 } }
+public protocol RayLevel: Sendable { static var detail: UInt8 { get }; static var levels: Int { get } }
+public enum OneShape: RayLevel { public static var detail: UInt8 { 0 }; public static var levels: Int { 1 } }
+/// What only a scene has.
+public protocol SceneLevel: RayLevel {}
+public enum ManyShapes: SceneLevel { public static var detail: UInt8 { 1 }; public static var levels: Int { 1 } }
+public enum Nested<let most: Int>: SceneLevel { public static var detail: UInt8 { 1 }; public static var levels: Int { most } }
 
 /// Triangles, boxes or curves that the GPU has put in order, so that a ray finds them quickly.
 public typealias RayShape = RayTarget<OneShape>
 /// Many shapes, each at a place of its own, and some of them many times.
 public typealias RayScene = RayTarget<ManyShapes>
+/// A scene that is made of scenes: a town of houses of rooms. `levels` is how many instances there are at most on the way to a shape, from 2 to 16.
+public typealias RaySceneOfScenes<let levels: Int> = RayTarget<Nested<levels>>
 
 /// What rays can hit: a `RayShape` or a `RayScene`.
 public struct RayTarget<Level: RayLevel>: ShaderHandle {
     let node: Node
     private var rules = RayRules()
     public static var handleType: ValueType { ValueType(form: .scene, detail: Level.detail) }
-    public init(handle: Node) { node = handle }
+    public init(handle: Node) { node = handle; precondition(1...16 ~= Level.levels, "a way has up to 16 instances"); rules.levels = UInt32(Level.levels) }
 
     // MARK: What is known about it
 
@@ -89,7 +94,7 @@ public struct RayTarget<Level: RayLevel>: ShaderHandle {
         return RayHit(node: search, hasCurves: hasCurves, ray: ray)
     }
 }
-extension RayTarget where Level == ManyShapes {
+extension RayTarget where Level: SceneLevel {
     /// How many shapes there are.
     public var count: uint { uint(.sceneCount, node) }
     /// None of them was moved or turned. That makes it quicker.
@@ -112,7 +117,7 @@ public typealias RayCandidate<Level: RayLevel> = RayMeeting<Level, Asked>
 public struct RayMeeting<Level: RayLevel, Role: RayRole>: Sendable {
     let node: Node, hasCurves: Bool
     public let ray: Ray
-    private func fact<V: ShaderValue>(_ f: RayFact) -> V { V(.rayFact, node, x: Int(f.rawValue), y: Role.isCandidate ? 1 : 0) }
+    fileprivate func fact<V: ShaderValue>(_ f: RayFact) -> V { V(.rayFact, node, x: Int(f.rawValue), y: Role.isCandidate ? 1 : 0) }
 
     /// What it is.
     public var isTriangle: bool { fact(.kind) as uint == 1 }
@@ -133,14 +138,25 @@ public struct RayMeeting<Level: RayLevel, Role: RayRole>: Sendable {
         return Reads<T>(memory: Memory(pointer: p, count: 1, stride: MemoryLayout<T>.stride))[0 as uint] as Element<T>
     }
 }
-extension RayMeeting where Level == ManyShapes {
-    /// Which of the shapes in the scene it is, and the number that the host gave it.
-    public var instance: uint { fact(.instance) }
-    public var label: uint { fact(.label) }
+extension RayMeeting {
+    fileprivate func number(_ f: RayFact, _ level: uint) -> uint { uint(.rayFact, node, level.node, x: Int(f.rawValue), y: Role.isCandidate ? 1 : 0) }
+}
+extension RayMeeting {
+    /// On which way through the scenes the shape is: how many instances there are, which ones, and the numbers that the host gave them.
+    public func depth<let most: Int>() -> uint where Level == Nested<most> { fact(.depth) }
+    public func instance<let most: Int>(at level: uint) -> uint where Level == Nested<most> { number(.instance, level.upTo(uint(most - 1))) }
+    public func label<let most: Int>(at level: uint) -> uint where Level == Nested<most> { number(.label, level.upTo(uint(most - 1))) }
+}
+extension RayMeeting where Level: SceneLevel {
     /// From the world to the shape as it was built, and back.
     public var toShape: float4x3 { matrix(.toObject0) }
     public var toWorld: float4x3 { matrix(.toWorld0) }
     private func matrix(_ first: RayFact) -> float4x3 { float4x3(columns: (0..<4).map { fact(RayFact(rawValue: first.rawValue + $0) ?? first) }) }
+}
+extension RayMeeting where Level == ManyShapes {
+    /// Which of the shapes in the scene it is, and the number that the host gave it.
+    public var instance: uint { fact(.instance) }
+    public var label: uint { fact(.label) }
 }
 extension RayMeeting where Role == Taken {
     public var isHit: bool { fact(.kind) as uint != 0 }

@@ -18,7 +18,7 @@ extension Lowering {
     private func answer(_ t: ValueType, _ m: inout Module) -> Int { m.structure([m.type(t), m.type(ValueType(.int8))], packed: false) }
 
     /// The operands are the sampler, the place, the layer, what is beside it, the least level, and then what the look takes: a level, a bias, two steps or the number of a lane.
-    mutating func sample(_ i: Instruction, _ m: inout Module) -> Value {
+    mutating func sample(_ i: Instruction, _ number: Int, _ m: inout Module) -> Value {
         let texture = type(i.a), shape = texture.shape, name = shape.name, u = m.type(.uint), float = m.type(ValueType(.float)), flag = m.type(.bool), (at, _, beside) = places(shape)
         let look = Look(rawValue: program.constants[i.b.index].uint) ?? .fitting, compares = i.c != .none, isGather = look == .gather
         var all = Given(types: [m.type(texture), m.type(.sampler)], values: [value(i.a, &m), value(operand(i, 0), &m)])
@@ -46,7 +46,9 @@ extension Lowering {
         let f = m.declared(key(i, texture) | UInt64(look.rawValue) << 40 | (compares ? 1 << 44 : 0), .samples, answer(t, &m), all.types) {
             "air." + (isGather ? "gather_" : "sample_") + (compares ? "compare_" : "") + name + (look == .steps ? "_grad" : "") + suffix
         }
-        return field(call(f, all.values), 0)
+        let found = call(f, all.values)
+        answers[number] = found
+        return field(found, 0)
     }
 
     /// Reads or writes one pixel. The operands are the place, the side, the layer, the level or the sample, and the colour.

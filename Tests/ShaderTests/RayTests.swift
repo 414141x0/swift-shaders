@@ -185,6 +185,45 @@ private let sameRay = "ray r; { float2 at = float2(i % 64, i / 64) / 32 - 0.98; 
         #expect(count(0) > 300); #expect(count(1) > 300); #expect(count(6) > 100)
     }
 
+    /// A scene that is made of a scene and a shape.
+    @Test func scenesInScenes() throws {
+        let shapes = try [space.shape([space.triangles(80)]), space.shape([space.triangles(60, seed: 5)])]
+        let inner = try space.scene(shapes, [(0, [-0.5, 0, 0], 0.3, 3), (1, [0.6, 0.2, 1], -0.5, 3)])
+        let scene = try space.scene([inner, shapes[1]], [(0, [-0.4, 0, 0], 0.2, 1), (1, [0.5, 0.3, 0.5], 0.4, 3), (0, [0.3, -0.8, 1], -0.3, 3)])
+        let s = Shader.kernel("deep") { p in
+            let scene = p.next(RaySceneOfScenes<3>.self).made(of: .triangles), out = p.writes(uint.self, each: 16), r = ray(p), hit = scene.nearest(r)
+            func facts(_ hit: RayHit<Nested<3>>) -> [uint] {
+                let second = hit.depth() > 1
+                return [uint(hit.isHit), uint(bitsOf: hit.distance), hit.primitive, hit.depth(), hit.instance(at: 0), hit.label(at: 0), select(second, hit.instance(at: 1), 9), select(second, hit.label(at: 1), 9)]
+            }
+            let asked = scene.taken(as: .open).nearest(r) { c in If(c.primitive % 2 == 0) { c.accept() } }
+            let all = facts(hit) + [uint(bitsOf: hit.toWorld[3].x)], more = facts(asked).dropFirst()
+            for (k, x) in all.enumerated() { out[p.own, uint(k)] = If(hit.isHit) { x } else: { 0 } }
+            for (k, x) in more.enumerated() { out[p.own, uint(9 + k)] = If(asked.isHit) { x } else: { 0 } }
+        }
+        let (a, b) = try space.compare(s, """
+            struct A { instance_acceleration_structure s; device uint* out; uint n; };
+            kernel void deep(constant A& a [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+                \(sameRay) intersector<triangle_data, instancing, world_space_data, max_levels<3>> it; it.assume_geometry_type(geometry_type::triangle); auto h = it.intersect(r, a.s, 0xFF);
+                device uint* o = a.out + i * 16; for (uint k = 0; k < 16; k++) o[k] = 0;
+                if (h.type != intersection_type::none) {
+                    bool second = h.instance_count > 1;
+                    o[0] = 1; o[1] = as_type<uint>(h.distance); o[2] = h.primitive_id; o[3] = h.instance_count; o[4] = h.instance_id[0]; o[5] = h.user_instance_id[0]; o[6] = second ? h.instance_id[1] : 9; o[7] = second ? h.user_instance_id[1] : 9; o[8] = as_type<uint>(h.object_to_world_transform[3][0]);
+                }
+                intersection_params q; q.assume_geometry_type(geometry_type::triangle); q.force_opacity(forced_opacity::non_opaque);
+                intersection_query<triangle_data, instancing, max_levels<3>> x(r, a.s, 0xFF, q);
+                while (x.next()) if (x.get_candidate_primitive_id() % 2 == 0) x.commit_triangle_intersection();
+                if (x.get_committed_intersection_type() == intersection_type::none) return;
+                bool second = x.get_committed_instance_count() > 1;
+                o[9] = as_type<uint>(x.get_committed_distance()); o[10] = x.get_committed_primitive_id(); o[11] = x.get_committed_instance_count(); o[12] = x.get_committed_instance_id(0); o[13] = x.get_committed_user_instance_id(0);
+                o[14] = second ? x.get_committed_instance_id(1) : 9; o[15] = second ? x.get_committed_user_instance_id(1) : 9;
+            }
+            """, words: 16, [.handle(scene.gpuResourceID, [scene, inner] + shapes)])
+        if let i = near(a, b) { Issue.record("word \(i % 16) of ray \(i / 16): \(a[i]), not \(b[i])") }
+        let depths = Set((0..<4096).map { a[$0 * 16 + 3] })
+        #expect(depths == [0, 1, 2])
+    }
+
     /// Curves, and triangles that move.
     @Test func curvesAndMotion() throws {
         let curves = MTLAccelerationStructureCurveGeometryDescriptor()

@@ -61,6 +61,8 @@ struct Module {
             case .scene: return m.type(8, [m.opaque(t.detail == 0 ? "struct._primitive_acceleration_structure_t" : "struct._instance_acceleration_structure_t", 64 + UInt64(t.detail)), 1])
             case .search: return m.type(8, [m.opaque("struct._intersection_query_t", 66), 0])
             case .functions: return m.type(8, [m.opaque("struct._visible_function_table_t", 67), 1])
+            case .commands: return m.type(8, [m.opaque("struct._command_buffer_t", 74), 1])
+            case .pipeline: return m.type(8, [t.detail == 0 ? m.opaque("struct._render_pipeline_state_t", 75) : m.opaque("struct._compute_pipeline_state_t", 76), 1])
             case .between: return m.type(8, [t.detail == 0 ? m.opaque("struct._interpolant_t", 68) : m.opaque("struct._vertex_value_t", 73), 1])
             case .hit: preconditionFailure("what a ray has hit has the type that the questions about it ask for")
             case .sampler: return m.type(8, [m.opaque("struct._sampler_t", 69), 2])
@@ -73,7 +75,7 @@ struct Module {
     mutating func meshHandle() -> Int { type(8, [opaque("struct._mesh_t", 70), 7]) }
     mutating func gridHandle() -> Int { type(8, [opaque("struct._mesh_grid_properties_t", 71), 3]) }
     /// The pixels of a tile, which come wrapped in a struct.
-    mutating func pixelHandle() -> Int { structure([type(8, [opaque("struct._imageblock_t", 74), 4])], packed: false) }
+    mutating func pixelHandle() -> Int { structure([type(8, [opaque("struct._imageblock_t", 77), 4])], packed: false) }
     private mutating func opaque(_ name: String, _ n: UInt64) -> Int { remembered(1 << 40 | n) { $0.type(6, [0], name: name) } }
     mutating func pointer(to t: Int, _ space: Space) -> Int { type(8, [t, space.number]) }
     mutating func array(of t: Int, _ count: Int) -> Int { type(11, [count, t]) }
@@ -133,6 +135,27 @@ struct Module {
     mutating func global(_ type: Int, _ space: Space, start: Value?, isConstant: Bool, alignment: Int, name: String) -> Value {
         globals.append((type, space, start, isConstant, alignment, name))
         return Value(.global, globals.count - 1)
+    }
+    /// Numbers that the program brings along, one after the other. Gives a pointer to all of them.
+    mutating func table(_ t: Program.Table, name: String) -> (Value, type: Int) {
+        let lanes = Int(t.type.lanes), whole = array(of: type(t.type), t.bits.count / lanes)
+        let numbers = lanes == 1 && t.type.scalar != .bool
+        let start = numbers ? constant(whole, 22, t.bits.map { .number(Int(truncatingIfNeeded: $0)) }) : constant(whole, 7, stride(from: 0, to: t.bits.count, by: lanes).map { i in
+            var bits = SIMD4<UInt64>.zero
+            for k in 0..<lanes { bits[k] = t.bits[i + k] }
+            return .value(constant(Constant(t.type, bits)))
+        })
+        return (global(whole, .constant, start: start, isConstant: true, alignment: t.type.byteCount, name: name), whole)
+    }
+    /// A text with a zero at its end, as a pointer to its first byte.
+    mutating func text(_ s: String) -> Value {
+        let (g, whole) = table(Program.Table(ValueType(.uint8), s.utf8.map { UInt64($0) } + [0]), name: "text.\(globals.count)")
+        return constant(type(.pointer(to: ValueType(.uint8), in: .constant)), 11, [.number(11), .number(pointer(to: whole, .constant)), .value(g)])
+    }
+    /// Who writes lines for the host: two texts, as a constant of the GPU.
+    mutating func author(_ name: String) -> (Value, type: Int) {
+        let t = type(.pointer(to: ValueType(.uint8), in: .constant)), pair = structure([t, t], packed: false), a = text("shader"), b = text(name)
+        return (global(pair, .constant, start: constant(pair, 7, [.value(a), .value(b)]), isConstant: true, alignment: 8, name: "author"), pair)
     }
     /// A sampler that is known, as its bits say it.
     mutating func sampler(_ bits: UInt64, _ more: UInt64) -> Value {

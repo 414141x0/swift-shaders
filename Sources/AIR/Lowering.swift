@@ -15,6 +15,12 @@ struct Lowering {
     var kept: [Value] = []
     /// What is asked about each ray, by the number of the instruction that follows it: nothing else is worked out.
     var questions: [Int: RayTags] = [:]
+    /// What is asked about each, and the values, by the ray and by where they are in what the GPU gives for it.
+    var wanted: [Int: [RayFact]] = [:], found: [SIMD2<Int>: Value] = [:]
+    /// Where the instances are that lead to what a ray has hit, and their numbers, if scenes are inside of each other.
+    var ways: [Int: [Value]] = [:]
+    /// All that came of a look at a texture, not only what was seen, by the number of the instruction.
+    var answers: [Int: Value] = [:]
     /// How freely numbers with a fraction may be computed here: in any order, and with fused and approximate operations, but what isn't a number stays so.
     var flags = 0, isPrecise = false
 
@@ -144,13 +150,22 @@ struct Lowering {
             let element = m.type(t.pointee), whole = m.array(of: element, Int(i.x))
             let g = m.global(whole, .group, start: m.undefined(whole), isConstant: false, alignment: t.pointee.byteCount, name: program.name + ".group.\(results)")
             return address(whole, g, [m.wide(0), m.wide(0)])
+        case .table:
+            let (g, whole) = m.table(program.tables[Int(i.x)], name: program.name + ".table.\(i.x)")
+            return address(whole, g, [m.wide(0), m.wide(0)])
         case .arguments: return program.fields.isEmpty ? values[0] : cast(11, signature.value(.arguments), m.type(t))
         case .input: if case .ofTile(let n) = program.inputs[Int(i.x)].0 { return kept[n] } else { return signature.value(.input(Int(i.x))) }
         case .handle: return handle(i, &m)
         case .payload: return cast(11, signature.value(.payload), m.type(t))
         case .setMesh: return setMesh(i, &m)
         case .fixedSampler: return m.sampler(UInt64(UInt32(bitPattern: i.x)) | UInt64(UInt32(bitPattern: i.y)) << 32, UInt64(program.constants[i.a.index].uint))
-        case .sample: return sample(i, &m)
+        case .sample: return sample(i, number, &m)
+        case .isThere:
+            // The lowest bit says that something was missing.
+            let misses = cast(0, answers[i.a.index].map { field($0, 1) } ?? m.zero(ValueType(.uint8)), m.type(.bool))
+            return binary(12, misses, m.flag(true))
+        case .command: return command(i, &m)
+        case .note: return note(i, &m)
         case .readTexture, .writeTexture: return pixel(i, &m)
         case .textureFact: return fact(i, &m)
         case .textureAtomic: return textureAtomic(i, &m)

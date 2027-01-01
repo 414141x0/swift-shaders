@@ -107,7 +107,10 @@ public struct FragmentInputs: ShaderInputs {
     public var layer: uint { input(.layer) }
     public var viewport: uint { input(.viewport) }
     /// Which samples of the pixel the triangle covers, one bit each.
-    public var coverage: uint { input(.coverage) }
+    public var coverage: uint { only(.coverage, .coverageLeft) }
+    /// The same, without the samples that something in front of it hides. What is hidden is left out before the shader runs then. A shader can ask for one of both.
+    public var coverageLeft: uint { testFirst(); return only(.coverageLeft, .coverage) }
+    private func only(_ one: Input, _ other: Input) -> uint { precondition(!Recording.with { $0.program.inputs.contains { $0.0 == other } }, "a shader knows either what a triangle covers or what is left of it"); return input(one) }
     /// What an earlier shader kept in the memory of the pixel.
     public func kept<P: Parts>(_ type: P.Type = P.self) -> P {
         var p = P(), v = PartVisitor(.reading { n, type in Recording.node(type) { $0.input(.ofTile(n), type) } })

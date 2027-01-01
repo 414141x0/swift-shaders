@@ -99,6 +99,8 @@ public struct TextureOf<Kind: Texel, Form: TextureForm>: TextureView {
 
     /// What is at a place between pixels. Without a level, the GPU takes the one that fits, which only works for pixels; elsewhere it is the largest.
     public func sample(_ place: Form.Place, _ s: Sampler = Sampler(), level: float? = nil) -> Kind.Value { glance.look(level == nil ? .fitting : .level, s, place.node, [(level ?? 0).node]) }
+    /// The same for a texture of which only parts are in memory: whether everything was there that is needed for it. If it wasn't, a smaller level may be.
+    public func sampleIfThere(_ place: Form.Place, _ s: Sampler = Sampler(), level: float? = nil) -> (value: Kind.Value, isThere: bool) { let v = sample(place, s, level: level); return (v, bool(.isThere, v.node)) }
     /// The level that fits, and `bias` more.
     public func sample(_ place: Form.Place, _ s: Sampler = Sampler(), bias: float) -> Kind.Value { glance.look(.bias, s, place.node, [bias.node]) }
     /// Says how far it is to the next pixels, for which the level has to fit. Kernels have no such pixels, and where only some of them come nobody knows.
