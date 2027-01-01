@@ -18,38 +18,86 @@ public struct Sampler: Sendable {
     init(_ n: Node) { node = { n } }
 }
 
-/// What a texture's pixels are: `Float`, `Float16` or a whole number.
+/// What looking at a texture takes, whatever its shape is.
+struct Handle: Sendable {
+    let node: Node
+    init(_ n: Node) { node = n }
+    func sample<V: ShaderValue>(_ s: Sampler, _ place: Node, layer: uint = 0, level: float?, third: Node? = nil) -> V {
+        V(node: Recording.add(.sample, V.shaderType, node, uint(level == nil ? 0 : 1).node, many: [s.node(), place, third ?? layer.node, (level ?? 0).node]))
+    }
+    func read<V: ShaderValue>(_ pixel: Node, layer: uint = 0, level: uint) -> V { V(node: Recording.add(.readTexture, V.shaderType, node, many: [pixel, layer.node, level.node])) }
+    func write<V: ShaderValue>(_ pixel: Node, layer: uint = 0, _ colour: V) { Recording.add(.writeTexture, .nothing, node, many: [pixel, layer.node, colour.node]) }
+    /// 0 is the width, 1 the height, and 2 the depth or the number of layers.
+    func size(_ n: Int) -> uint { uint(.textureSize, node, x: n) }
+    var size: uint2 { uint2(size(0), size(1)) }
+}
+
+/// A flat picture. `T` is what its pixels are made of: `Float`, `Float16` or a whole number.
 public struct Texture<T: HostNumber>: Sendable {
-    let handle: Node
-    init(_ n: Node) { handle = n }
+    let handle: Handle
+    init(_ n: Node) { handle = Handle(n) }
     public typealias Color = Vector<SIMD4<T>>
 
     /// The colour at a place between pixels. Without a level, the GPU takes the one that fits, which only works for pixels; elsewhere it is the largest.
-    public func sample(_ place: float2, _ s: Sampler = Sampler(), level: float? = nil) -> Color {
-        Color(node: Recording.add(.sample, SIMD4<T>.shaderType, handle, (level == nil ? uint(0) : uint(1)).node, many: [s.node(), place.node, uint(0).node, (level ?? 0).node]))
-    }
+    public func sample(_ place: float2, _ s: Sampler = Sampler(), level: float? = nil) -> Color { handle.sample(s, place.node, level: level) }
     /// The colour of one pixel. Beyond the edge it is zero.
-    public func read(_ pixel: uint2, level: uint = 0) -> Color { Color(node: Recording.add(.readTexture, SIMD4<T>.shaderType, handle, many: [pixel.node, uint(0).node, level.node])) }
+    public func read(_ pixel: uint2, level: uint = 0) -> Color { handle.read(pixel.node, level: level) }
     public subscript(pixel: uint2) -> Color { read(pixel) }
-    public var width: uint { size(0) }
-    public var height: uint { size(1) }
-    public var size: uint2 { uint2(width, height) }
-    private func size(_ n: Int) -> uint { uint(.textureSize, handle, x: n) }
+    public var size: uint2 { handle.size }
+    public var width: uint { handle.size(0) }
+    public var height: uint { handle.size(1) }
+}
+/// Several pictures of one size, one on top of the other.
+public struct TextureLayers<T: HostNumber>: Sendable {
+    let handle: Handle
+    public func sample(_ place: float2, layer: uint, _ s: Sampler = Sampler(), level: float? = nil) -> Vector<SIMD4<T>> { handle.sample(s, place.node, layer: layer, level: level) }
+    public func read(_ pixel: uint2, layer: uint, level: uint = 0) -> Vector<SIMD4<T>> { handle.read(pixel.node, layer: layer, level: level) }
+    public var size: uint2 { handle.size }
+    public var count: uint { handle.size(2) }
+}
+/// The six sides of a cube, seen from its middle.
+public struct TextureCube<T: HostNumber>: Sendable {
+    let handle: Handle
+    public func sample(_ direction: float3, _ s: Sampler = Sampler(), level: float? = nil) -> Vector<SIMD4<T>> { handle.sample(s, direction.node, level: level) }
+    public func read(_ pixel: uint2, side: uint, level: uint = 0) -> Vector<SIMD4<T>> { handle.read(pixel.node, layer: side, level: level) }
+    public var size: uint2 { handle.size }
+}
+/// Colours in space.
+public struct TextureVolume<T: HostNumber>: Sendable {
+    let handle: Handle
+    public func sample(_ place: float3, _ s: Sampler = Sampler(), level: float? = nil) -> Vector<SIMD4<T>> { handle.sample(s, place.node, level: level) }
+    public func read(_ pixel: uint3, level: uint = 0) -> Vector<SIMD4<T>> { handle.read(pixel.node, level: level) }
+    public var size: uint3 { uint3(handle.size, handle.size(2)) }
+}
+/// How far away things are, for shadows.
+public struct TextureDepth: Sendable {
+    let handle: Handle
+    /// How much of what is there compares with `depth` as the sampler says, which has to be one with a comparison: 0 is nothing, 1 is all.
+    public func compare(_ place: float2, with depth: float, _ s: Sampler, level: float? = nil) -> float { handle.sample(s, place.node, level: level, third: depth.node) }
 }
 
-/// A texture that is written to.
+/// A picture that is written to.
 public struct Canvas<T: HostNumber>: Sendable {
-    let handle: Node
-    init(_ n: Node) { handle = n }
+    let handle: Handle, isRead: Bool
+    /// Reading needs a canvas that was asked for with `isRead`.
     public subscript(pixel: uint2) -> Vector<SIMD4<T>> {
-        get { Texture<T>(handle).read(pixel) }
-        nonmutating set { Recording.add(.writeTexture, .nothing, handle, many: [pixel.node, uint(0).node, newValue.node]) }
+        get { precondition(isRead, "this canvas is only written to"); return handle.read(pixel.node, level: 0) }
+        nonmutating set { handle.write(pixel.node, newValue) }
     }
     /// The pixel that is this thread's own.
     public subscript(own: Own) -> Vector<SIMD4<T>> { get { self[own.position] } nonmutating set { self[own.position] = newValue } }
-    public var width: uint { uint(.textureSize, handle, x: 0) }
-    public var height: uint { uint(.textureSize, handle, x: 1) }
-    public var size: uint2 { uint2(width, height) }
+    public var size: uint2 { handle.size }
+}
+public struct CanvasLayers<T: HostNumber>: Sendable {
+    let handle: Handle
+    public func write(_ colour: Vector<SIMD4<T>>, at pixel: uint2, layer: uint) { handle.write(pixel.node, layer: layer, colour) }
+    public var size: uint2 { handle.size }
+    public var count: uint { handle.size(2) }
+}
+public struct CanvasVolume<T: HostNumber>: Sendable {
+    let handle: Handle
+    public func write(_ colour: Vector<SIMD4<T>>, at pixel: uint3) { handle.write(pixel.node, colour) }
+    public var size: uint3 { uint3(handle.size, handle.size(2)) }
 }
 
 /// Several textures, of which the GPU chooses.

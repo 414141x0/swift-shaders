@@ -56,13 +56,16 @@ struct Module {
                 return t.lanes == 1 ? one : m.type(12, [Int(t.lanes), one])
             case .pointer: return m.pointer(to: m.type(t.pointee), t.space)
             case .texture:
-                let name = switch t.shape { case .flat: "struct._texture_2d_t"; case .layers: "struct._texture_2d_array_t"; case .cube: "struct._texture_cube_t"; case .volume: "struct._texture_3d_t" }
+                let name = switch t.shape { case .flat: "struct._texture_2d_t"; case .layers: "struct._texture_2d_array_t"; case .cube: "struct._texture_cube_t"; case .volume: "struct._texture_3d_t"; case .depth: "struct._depth_2d_t" }
                 return m.type(8, [m.opaque(name, UInt64(t.shape.rawValue)), 1])
             case .sampler: return m.type(8, [m.opaque("struct._sampler_t", 9), 2])
             case .matrix: return m.type(12, [64, m.type(t.lane)])
             }
         }
     }
+    /// What a mesh shader makes, and how many of them an object shader wants.
+    mutating func meshHandle() -> Int { type(8, [opaque("struct._mesh_t", 10), 7]) }
+    mutating func gridHandle() -> Int { type(8, [opaque("struct._mesh_grid_properties_t", 11), 3]) }
     private mutating func opaque(_ name: String, _ n: UInt64) -> Int { remembered(1 << 40 | n) { $0.type(6, [0], name: name) } }
     mutating func pointer(to t: Int, _ space: Space) -> Int { type(8, [t, space.number]) }
     mutating func array(of t: Int, _ count: Int) -> Int { type(11, [count, t]) }
@@ -246,7 +249,7 @@ struct Module {
 struct Body { var records: [Record] = [], parameterCount = 0, blockCount = 0 }
 
 extension Space {
-    var number: Int { switch self { case .thread: 0; case .device: 1; case .constant: 2; case .group: 3 } }
+    var number: Int { switch self { case .thread: 0; case .device: 1; case .constant: 2; case .group: 3; case .payload: 6 } }
 }
 
 func log2(_ x: Int) -> Int { x.trailingZeroBitCount }

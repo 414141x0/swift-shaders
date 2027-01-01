@@ -27,6 +27,8 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
     case handle
     // Textures. `a` is the texture; `x` and `y` say where the other operands are.
     case sample, readTexture, writeTexture, textureSize
+    // Meshes. Says `b` of corner or triangle `a`; `x` is a `MeshPart`, `y` which of its values. The other one is a pointer to what is handed on.
+    case setMesh, payload
     // Threads.
     case barrier, discard
     // Blocks. `x` is a label; a branch goes to `x` if `a`, else to `y`.
@@ -34,7 +36,7 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
 
     /// Whether it does something besides making a value.
     @inlinable public var hasEffect: Bool {
-        switch self { case .store, .atomic, .writeTexture, .barrier, .discard, .block, .jump, .branch, .leave: true; default: false }
+        switch self { case .store, .atomic, .writeTexture, .setMesh, .barrier, .discard, .block, .jump, .branch, .leave: true; default: false }
     }
     @inlinable public var takesMany: Bool { self == .phi || self == .leave || self == .sample || self == .readTexture || self == .writeTexture }
 }
@@ -60,6 +62,8 @@ public enum Function: UInt8, BitwiseCopyable, Sendable {
     @inlinable public var hasEffect: Bool { self == .matrixStore }
 }
 
+public enum MeshPart: Int32, BitwiseCopyable, Sendable { case position, cornerData, index, triangleData, triangleCount, gridSize }
+
 public enum AtomicKind: Int32, BitwiseCopyable, Sendable { case load, store, exchange, compareExchange, add, subtract, min, max, and, or, xor }
 
 public struct Instruction: BitwiseCopyable, Sendable {
@@ -74,7 +78,7 @@ public struct Instruction: BitwiseCopyable, Sendable {
 }
 
 /// What a program is for.
-public enum Stage: UInt8, Sendable { case kernel, vertex, fragment }
+public enum Stage: UInt8, Sendable { case kernel, vertex, fragment, object, mesh }
 
 /// What a stage gets from the GPU, or from the stage before it.
 public enum Input: Equatable, Sendable {
@@ -83,8 +87,8 @@ public enum Input: Equatable, Sendable {
     /// Where the pixel is, in its middle.
     case position
     case frontFacing, pointCoordinate, sampleIndex
-    /// What the vertices gave, by number.
-    case varying(Int, Blend)
+    /// What the corners gave, by number, and what a mesh shader gave for the whole triangle.
+    case varying(Int, Blend), ofTriangle(Int)
     /// What is in target `n` already.
     case target(Int)
 }
@@ -120,8 +124,14 @@ public struct Program: Sendable {
     public var blockCount = 0
     /// Whether nothing may be computed in another order, and what isn't a number has to stay so.
     public var isPrecise = false
-    /// Whether the number of threads of a group is a part of the program.
-    public var groupSize: SIMD3<Int32>?
+    /// What a mesh shader makes at most, and what each corner and each triangle has besides its place.
+    public struct Mesh: Equatable, Sendable {
+        public var corners: Int, triangles: Int, cornerData: [ValueType], triangleData: [ValueType]
+        public init(corners: Int, triangles: Int, cornerData: [ValueType], triangleData: [ValueType]) { (self.corners, self.triangles, self.cornerData, self.triangleData) = (corners, triangles, cornerData, triangleData) }
+    }
+    public var mesh: Mesh?
+    /// How much an object shader hands to its mesh shaders.
+    public var payloadBytes = 0
 
     @inlinable public func type(of r: Ref) -> ValueType { r.isConstant ? constants[r.index].type : r.isInstruction ? instructions[r.index].type : .nothing }
 }

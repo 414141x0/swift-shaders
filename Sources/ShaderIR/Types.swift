@@ -28,9 +28,11 @@ public enum Space: UInt8, BitwiseCopyable, Sendable {
     case constant
     /// Of the threads of a group.
     case group
+    /// What an object shader hands to its mesh shaders.
+    case payload
 }
 
-public enum TextureShape: UInt8, BitwiseCopyable, Sendable { case flat, layers, cube, volume }
+public enum TextureShape: UInt8, BitwiseCopyable, Sendable { case flat, layers, cube, volume, depth }
 public enum TextureAccess: UInt8, BitwiseCopyable, Sendable { case sample, read, write, readWrite }
 
 /// What a value is, in four bytes.
@@ -44,7 +46,7 @@ public struct ValueType: Equatable, BitwiseCopyable, Sendable {
         case matrix
     }
     public var form: Form, scalar: Scalar, lanes: UInt8
-    /// The space of a pointer, or the shape of a texture with four times its access.
+    /// The space of a pointer, or the shape of a texture with eight times its access.
     public var detail: UInt8
 
     @inlinable public init(form: Form, scalar: Scalar = .float, lanes: Int = 1, detail: UInt8 = 0) { self.form = form; self.scalar = scalar; self.lanes = UInt8(truncatingIfNeeded: lanes); self.detail = detail }
@@ -54,7 +56,7 @@ public struct ValueType: Equatable, BitwiseCopyable, Sendable {
     @inlinable public static var uint: Self { Self(.uint32) }
     @inlinable public static var sampler: Self { Self(form: .sampler) }
     @inlinable public static func pointer(to type: ValueType, in space: Space) -> Self { Self(form: .pointer, scalar: type.scalar, lanes: Int(type.lanes), detail: space.rawValue) }
-    @inlinable public static func texture(_ shape: TextureShape, of scalar: Scalar, _ access: TextureAccess) -> Self { Self(form: .texture, scalar: scalar, detail: shape.rawValue | access.rawValue << 2) }
+    @inlinable public static func texture(_ shape: TextureShape, of scalar: Scalar, _ access: TextureAccess) -> Self { Self(form: .texture, scalar: scalar, detail: shape.rawValue | access.rawValue << 3) }
 
     /// One lane of it.
     @inlinable public var lane: ValueType { ValueType(scalar) }
@@ -62,8 +64,8 @@ public struct ValueType: Equatable, BitwiseCopyable, Sendable {
     @inlinable public var pointee: ValueType { ValueType(scalar, Int(lanes)) }
     @inlinable public func with(_ scalar: Scalar) -> ValueType { var t = self; t.scalar = scalar; return t }
     @inlinable public var space: Space { Space(rawValue: detail) ?? .thread }
-    @inlinable public var shape: TextureShape { TextureShape(rawValue: detail & 3) ?? .flat }
-    @inlinable public var access: TextureAccess { TextureAccess(rawValue: detail >> 2) ?? .sample }
+    @inlinable public var shape: TextureShape { TextureShape(rawValue: detail & 7) ?? .flat }
+    @inlinable public var access: TextureAccess { TextureAccess(rawValue: detail >> 3) ?? .sample }
     /// The room that it takes, and what its place is a multiple of. Three lanes take as much as four, in Swift as on the GPU.
     @inlinable public var byteCount: Int { form == .number ? scalar.byteCount * (lanes == 3 ? 4 : Int(lanes)) : 8 }
     @inlinable public var key: UInt32 { UInt32(form.rawValue) | UInt32(scalar.rawValue) << 8 | UInt32(lanes) << 16 | UInt32(detail) << 24 }

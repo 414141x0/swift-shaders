@@ -11,6 +11,8 @@ struct Lowering {
     var body = Body(), values: [Value] = [], results = 0
     /// The number that each label's block has.
     var blocks: [Int] = []
+    /// Which parameter the mesh is, or the number of them. What is handed on comes after it.
+    var meshParameter = 0
     /// How freely numbers with a fraction may be computed: in any order, and with fused and approximate operations, but what isn't a number stays so.
     var flags = 0
 
@@ -25,6 +27,8 @@ struct Lowering {
 
     mutating func lower(into m: inout Module) -> Body {
         body.parameterCount = program.inputs.count + (program.fields.isEmpty ? 0 : 1) + (isBound ? program.fields.count { $0.isHandle } : 0)
+        meshParameter = body.parameterCount
+        if program.stage == .mesh || program.stage == .object { body.parameterCount += program.payloadBytes > 0 ? 2 : 1 }
         body.blockCount = program.blockCount
         let n = program.instructions.count
         values = [Value](repeating: Value(.result, 0), count: n)
@@ -131,6 +135,8 @@ struct Lowering {
         case .arguments: return program.fields.isEmpty ? values[0] : cast(11, Value(.parameter, program.inputs.count), m.type(t))
         case .input: return Value(.parameter, Int(i.x))
         case .handle: return handle(i, &m)
+        case .payload: return cast(11, Value(.parameter, meshParameter + 1), m.type(t))
+        case .setMesh: return setMesh(i, &m)
         case .fixedSampler: return m.sampler(UInt64(UInt32(bitPattern: i.x)) | UInt64(UInt32(bitPattern: i.y)) << 32)
         case .sample, .readTexture, .writeTexture, .textureSize: return texture(i, &m)
         case .barrier:
@@ -247,11 +253,27 @@ struct Lowering {
         }
     }
 
+    // MARK: Meshes
+
+    mutating func setMesh(_ i: Instruction, _ m: inout Module) -> Value {
+        let part = MeshPart(rawValue: i.x) ?? .position, u = m.type(.uint), none = m.type(.nothing), mesh = Value(.parameter, meshParameter), b = value(i.b, &m), t = type(i.b)
+        let k = key(i, t) | UInt64(i.x) << 40
+        switch part {
+        case .gridSize: return call(m.declared(k, .changes, none, [m.gridHandle(), m.type(t)]) { "air.set_threadgroups_per_grid_mesh_properties" }, [mesh, b], makesValue: false)
+        case .triangleCount: return call(m.declared(k, .changes, none, [m.meshHandle(), u]) { "air.set_primitive_count_mesh" }, [mesh, b], makesValue: false)
+        case .position: return call(m.declared(k, .changes, none, [m.meshHandle(), u, m.type(t)]) { "air.set_position_mesh" }, [mesh, value(i.a, &m), b], makesValue: false)
+        case .index: return call(m.declared(k, .changes, none, [m.meshHandle(), u, m.type(t)]) { "air.set_index_mesh" }, [mesh, value(i.a, &m), b], makesValue: false)
+        case .cornerData, .triangleData:
+            let f = m.declared(k, .changes, none, [m.meshHandle(), u, u, m.type(t)]) { (part == .cornerData ? "air.set_vertex_data_mesh" : "air.set_primitive_data_mesh") + Lowering.suffix(t) }
+            return call(f, [mesh, m.int(Int(i.y)), value(i.a, &m), b], makesValue: false)
+        }
+    }
+
     // MARK: Textures
 
     mutating func texture(_ i: Instruction, _ m: inout Module) -> Value {
         let texture = type(i.a), u = m.type(.uint), shape = texture.shape, handle = m.type(texture), none = m.type(.nothing)
-        let name = switch shape { case .flat: "texture_2d"; case .layers: "texture_2d_array"; case .cube: "texture_cube"; case .volume: "texture_3d" }
+        let name = switch shape { case .flat: "texture_2d"; case .layers: "texture_2d_array"; case .cube: "texture_cube"; case .volume: "texture_3d"; case .depth: "depth_2d" }
         let t = value(i.a, &m), place = ValueType(.uint32, shape == .volume ? 3 : 2), access = m.int(Int(texture.access.rawValue))
         func operand(_ k: Int) -> Ref { program.operands[Int(i.x) + k] }
         // Every kind of place, and of what is there, has functions of its own.
@@ -276,16 +298,21 @@ struct Lowering {
             let f = m.declared(1 << 47, .changes, sampler, []) { "air.get_read_sampler" }
             var types = [handle, sampler, m.type(place)], values = [t, call(f, []), value(operand(0), &m)]
             if shape == .layers { types.append(u); values.append(value(operand(1), &m)) }
-            let all = call(m.declared(k, .reads, pair, types + [m.type(offset), u, u]) { "air.read_" + what }, values + [m.zero(offset), value(operand(2), &m), access])
-            return field(all, 0)
+            if shape == .cube { types.append(u); values.append(value(operand(1), &m)) } else { types.append(m.type(offset)); values.append(m.zero(offset)) }
+            return field(call(m.declared(k, .reads, pair, types + [u, u]) { "air.read_" + what }, values + [value(operand(2), &m), access]), 0)
         }
-        // The sampler, the place, the layer, the level or what is added to it, and in `c` whether it is the level.
-        let float = m.type(ValueType(.float)), flag = m.type(.bool), at = ValueType(.float, shape == .flat || shape == .layers ? 2 : 3)
+        // The sampler, the place, the layer, the level, and in `b` whether there is a level.
+        let float = m.type(ValueType(.float)), flag = m.type(.bool), at = ValueType(.float, shape == .cube || shape == .volume ? 3 : 2), isLevel = program.constants[i.b.index].bits.x != 0
+        if shape == .depth {
+            // The layer is what the depth is compared with.
+            let f = m.declared(k, .samples, m.structure([float, m.type(ValueType(.int8))], packed: false), [handle, sampler, u, m.type(at), float, flag, m.type(offset), flag, float, float, u]) { "air.sample_compare_depth_2d.f32" }
+            let (s, p, d, l) = (value(operand(0), &m), value(operand(1), &m), value(operand(2), &m), value(operand(3), &m))
+            return field(call(f, [t, s, m.int(1), p, d, m.flag(true), m.zero(offset), m.flag(isLevel), l, m.zero(ValueType(.float)), access]), 0)
+        }
         var types = [handle, sampler, m.type(at)], values = [t, value(operand(0), &m), value(operand(1), &m)]
         if shape == .layers { types.append(u); values.append(value(operand(2), &m)) }
         if shape != .cube { types += [flag, m.type(offset)]; values += [m.flag(true), m.zero(offset)] }
         let f = m.declared(k, .samples, pair, types + [flag, float, float, u]) { "air.sample_" + what }
-        let isLevel = program.constants[i.b.index].bits.x != 0
         return field(call(f, values + [m.flag(isLevel), value(operand(3), &m), m.zero(ValueType(.float)), access]), 0)
     }
 

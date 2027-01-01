@@ -4,7 +4,7 @@
 public struct Label: Equatable, BitwiseCopyable, Sendable { var number: Int32 }
 
 public struct Recorder: Sendable {
-    public internal(set) var program: Program
+    public var program: Program
     /// What each variable is now. Those of an inner block are behind those of the outer.
     var variables: [Ref] = []
     var current = Label(number: 0), labels: Int32 = 1
