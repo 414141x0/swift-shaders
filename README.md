@@ -113,6 +113,7 @@ All but the plugin are free of `unsafe`, and compile as Embedded Swift. `Tools/a
 - Long formulas with many literals can take Swift's type checker forever. Give parts of them names.
 - A `var` outside of `@OnGPU` is one of Swift: in an `If` it changes while the shader is written down, and not on the GPU. Use `@Local var` there. If a value from inside of an `If` is used outside, you are told.
 - Colours with fewer than four lanes are opaque.
+- C has a type `uint` too. In files that import Foundation or Metal, say which one you mean: `typealias uint = Shaders.uint`.
 
 ## Add it
 
