@@ -12,8 +12,8 @@ import ShaderIR
 /// If the function gives a vector, it is the sum of its lanes that counts. At a corner, such as that of `max(x, 0)` at 0, it is the slope of one of the sides.
 ///
 /// It goes through everything that is done with fractions, through `select`, and through each `If` and each loop, however often that goes round. Those are done once more, and for every number
-/// that comes in from outside something is added to each of their steps: so it is best if few do. It can't go through what changes memory in there, nor through textures, and the shader
-/// isn't made then. What is read from memory counts as a constant.
+/// that comes in from outside something is added to each of their steps: so it is best if few do. It can't go through what changes memory in there, and the shader isn't made then. What is
+/// read from memory counts as a constant, and so do the pixels of a texture, but not where one looks at it: between them it goes from one to the next.
 public func withGradient<X: FractionValue, Y: FractionValue>(at x: X, _ body: (X) -> Y) -> (value: Y, gradient: X) {
     let x = x.node.independent, y = body(X(node: x))
     return (y, X(slope: y.node.gradients(to: [x])[0]))

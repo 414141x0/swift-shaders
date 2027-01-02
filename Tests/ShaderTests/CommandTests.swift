@@ -117,7 +117,9 @@ import Testing
         h.type = .sparse; h.storageMode = .private; h.size = m.device.sparseTileSizeInBytes * 16
         let heap = m.device.makeHeap(descriptor: h)!, texture = heap.makeTexture(descriptor: t)!, tile = m.device.sparseTileSize(with: .type2D, pixelFormat: .r32Float, sampleCount: 1)
         let c = m.queue.makeCommandBuffer()!, e = c.makeResourceStateCommandEncoder()!
-        e.updateTextureMapping!(texture, mode: .map, region: MTLRegionMake2D(1, 0, 1, 1), mipLevel: 0, slice: 0); e.endEncoding(); c.commit(); c.waitUntilCompleted()
+        // It is optional on the Mac, and not on the phone.
+        let update: ((any MTLTexture, MTLSparseTextureMappingMode, MTLRegion, Int, Int) -> Void)? = e.updateTextureMapping
+        update?(texture, .map, MTLRegionMake2D(1, 0, 1, 1), 0, 0); e.endEncoding(); c.commit(); c.waitUntilCompleted()
         let threes = [Float](repeating: 3, count: tile.width * tile.height).withUnsafeBytes { unsafe m.device.makeBuffer(bytes: $0.baseAddress!, length: $0.count)! }
         let c2 = m.queue.makeCommandBuffer()!, b = c2.makeBlitCommandEncoder()!
         b.copy(from: threes, sourceOffset: 0, sourceBytesPerRow: tile.width * 4, sourceBytesPerImage: threes.length, sourceSize: tile, to: texture, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: tile.width, y: 0, z: 0))

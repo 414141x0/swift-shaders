@@ -4,16 +4,21 @@
 import ShaderIR
 
 extension Program {
-    /// Where the loops begin whose variables feed each other, as in `(x, z) = (z * 7, x - z * 3)`, or the lanes of one, and those around them.
+    /// The loops whose variables feed each other, as in `(x, z) = (z * 7, x - z * 3)`, or the lanes of one, and those around them.
     ///
-    /// The compiler moves the test of a loop from its beginning to its end. What is wanted of the last round behind the loop is then worked out behind it, from variables that were already
-    /// overwritten: silent wrong numbers, also for whole numbers and for shaders in Metal's own language. Seen on macOS 27.3 with an M4 Pro. Most often there is a loop in a loop.
-    var loopsToHold: [Int] {
-        var begins: [Int32: Int] = [:], held: [Int] = []
+    /// The compiler works out behind a loop what is only wanted there, although it is made of variables in their last round. By then another variable may have been overwritten that it needs, if
+    /// both have the same place: silent wrong numbers, also for whole numbers and for shaders in Metal's own language. Seen on macOS 27.3 with an M4 Pro. Most often there is a loop in a loop.
+    /// - Returns: Where each begins, the jump that ends it, and whether it is around others and nothing is around it.
+    var loopsToHold: [(begin: Int, end: Int, isAround: Bool)] {
+        var begins: [Int32: Int] = [:], held: [(begin: Int, end: Int, isAround: Bool)] = []
         for (n, i) in instructions.enumerated() {
             if i.op == .block { begins[i.x] = n }
+            guard i.op == .jump, let head = begins[i.x] else { continue }
             // A jump back ends a loop, and those inside of it have ended before.
-            if i.op == .jump, let head = begins[i.x], held.contains(where: { $0 > head }) || variablesFeedEachOther(from: head, to: n) { held.append(head) }
+            let inner = held.indices.filter { held[$0].begin > head }
+            if inner.isEmpty, !variablesFeedEachOther(from: head, to: n) { continue }
+            for k in inner { held[k].isAround = false }
+            held.append((head, n, !inner.isEmpty))
         }
         return held
     }

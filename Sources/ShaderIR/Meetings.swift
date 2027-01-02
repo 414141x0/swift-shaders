@@ -22,8 +22,9 @@ public struct Meeting: Equatable, Sendable {
     /// Where the GPU looks for it among all functions of a pipeline. The host puts 64 bits there that say which one it is.
     public var place: Int
 
-    /// Each stage of a pipeline has places of its own, and each of its rays has one for each kind of thing.
-    static let perRay = 3, perStage = 63
+    /// Each stage of a pipeline has places of its own, and each of its rays has one for each kind of thing. Those of a ray have to begin at a multiple of 64 bytes, so five of eight stay empty:
+    /// otherwise the GPUs of the Apple 10 family ask nobody, though those before don't mind.
+    static let perRay = 8, perStage = 192
     static func first(_ stage: Stage) -> Int { stage == .fragment ? 2 * perStage : stage == .mesh ? perStage : 0 }
     public static var mostPlaces: Int { 3 * perStage }
 }

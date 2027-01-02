@@ -12,10 +12,13 @@ extension Shader {
     ///
     ///     let (both, arrays) = shader.following([0])          // b = sin(a) becomes b = sin(a), b′ = cos(a) · a′, and is given a, b, a′, b′
     ///
-    /// What is done with the bits of a number can't be followed, nor what goes into a texture, and the program ends then. Whole numbers don't change, and what is read from arrays that the shader finds in
-    /// memory counts as if it didn't.
-    /// - Parameter followed: The arrays whose values change, by their place in `program.fields`.
-    /// - Returns: The new shader, and all arrays that have another one beside them: those, and the ones that it writes what it makes of them to. Those that have no fractions are left out.
+    /// It is the same with textures among the arguments: each one that changes, or is painted on with what does, has another one beside it, with the changes of its pixels. Where one looks at a texture may
+    /// change as well.
+    ///
+    /// What is done with the bits of a number can't be followed, and the program ends then. Whole numbers don't change, and what is read from arrays and textures that the shader finds in memory counts as
+    /// if it didn't.
+    /// - Parameter followed: The arrays and textures whose values change, by their place in `program.fields`.
+    /// - Returns: The new shader, and all arrays and textures that have another one beside them: those, and the ones that it writes what it makes of them to. Those that have no fractions are left out.
     public func following(_ followed: [Int]) -> (shader: Shader, arrays: [Int]) {
         precondition(program.stage == .kernel, "only kernels can be followed")
         var f = Following(program, followed)
@@ -31,9 +34,9 @@ private struct Following {
     private let old: Program
     /// Which values change, and which are the bits of one that does. Of pointers: whether there are changes beside what is there.
     private var changes: [Bool], areBits: [Bool]
-    /// For a pointer, another one that leads to the same memory. In the end all of them come to one.
+    /// For a pointer or a texture, another one that leads to the same memory. In the end all of them come to one.
     private var towards: [Int]
-    /// The field of the arguments that a pointer comes from.
+    /// The field of the arguments that a pointer or a texture comes from.
     private var fields: [(pointer: Int, field: Int)] = []
     /// The fields that get another one beside them.
     private(set) var arrays: [Int] = []
@@ -47,10 +50,12 @@ private struct Following {
         changes = [Bool](repeating: false, count: p.instructions.count); areBits = changes
         towards = Array(p.instructions.indices)
         var hasFractions = changes
-        for (n, i) in p.instructions.enumerated() where i.type.form == .pointer {
-            if i.op == .load, i.a.isInstruction, case let place = p.instructions[i.a.index], place.op == .address, place.a.isInstruction, p.instructions[place.a.index].op == .arguments {
+        for (n, i) in p.instructions.enumerated() where i.type.leads {
+            if i.op == .handle {
+                if let first = fields.first(where: { $0.field == Int(i.x) }) { towards[n] = first.pointer } else { fields.append((n, Int(i.x))) }
+            } else if i.op == .load, i.a.isInstruction, case let place = p.instructions[i.a.index], place.op == .address, place.a.isInstruction, p.instructions[place.a.index].op == .arguments {
                 if let f = p.fields.firstIndex(where: { $0.offset == Int(place.y) && $0.stride > 0 }) { fields.append((n, f)) }
-            } else if [.address, .reinterpret, .select, .phi].contains(i.op) { anyOperand(i) { if $0.isInstruction, p.instructions[$0.index].type.form == .pointer { towards[root($0)] = root(Ref(instruction: n)) }; return false } }
+            } else if [.address, .reinterpret, .select, .phi].contains(i.op) { anyOperand(i) { if $0.isInstruction, p.instructions[$0.index].type.leads { towards[root($0)] = root(Ref(instruction: n)) }; return false } }
         }
         for i in p.instructions { if let (place, type) = memory(i), place.isInstruction, type.scalar.isFloat { hasFractions[root(place)] = true } }
         for (n, f) in fields where followed.contains(f) && hasFractions[root(Ref(instruction: n))] { changes[root(Ref(instruction: n))] = true }
@@ -61,7 +66,7 @@ private struct Following {
             isSure = true
             for (n, i) in p.instructions.enumerated() {
                 if let r = kept(i), does(r), case let all = root(memory(i)!.place), !changes[all] { changes[all] = true; isSure = false }
-                if i.type.form == .pointer || i.type.form == .nothing { continue }
+                if i.type.leads || i.type.form == .nothing { continue }
                 if !changes[n], isMadeOfChanges(i) { changes[n] = true; isSure = false }
                 if !areBits[n], isMadeOfBits(i) { areBits[n] = true; isSure = false }
             }
@@ -70,7 +75,7 @@ private struct Following {
     }
     private func root(_ r: Ref) -> Int { var n = r.index; while towards[n] != n { n = towards[n] }; return n }
     /// Whether a value changes, or what a pointer leads to.
-    private func does(_ r: Ref) -> Bool { r.isInstruction && changes[old.instructions[r.index].type.form == .pointer ? root(r) : r.index] }
+    private func does(_ r: Ref) -> Bool { r.isInstruction && changes[old.instructions[r.index].type.leads ? root(r) : r.index] }
     private func isBits(_ r: Ref) -> Bool { r.isInstruction && areBits[r.index] }
     /// Whether something is so for a value that a step is made of.
     @discardableResult private func anyOperand(_ i: Instruction, _ isSo: (Ref) -> Bool) -> Bool {
@@ -83,6 +88,7 @@ private struct Following {
         case .load where i.type.form == .number: (i.a, i.type)
         case .store: (i.a, old.type(of: i.b))
         case .atomic: (i.a, i.type.form == .nothing ? old.type(of: i.b) : i.type)
+        case .sample, .readTexture, .writeTexture: (i.a, ValueType(old.type(of: i.a).scalar, 4))
         case .call where i.function == .matrixLoad: (i.a, i.type)
         case .call where i.function == .matrixStore: (i.b, old.type(of: i.a))
         case .call where i.function == .sincos: (i.b, i.type)
@@ -93,6 +99,7 @@ private struct Following {
     private func kept(_ i: Instruction) -> Ref? {
         switch i.op {
         case .store, .atomic: i.b
+        case .writeTexture: old.operands[Int(i.x) + 4]
         case .call where i.function == .matrixStore || i.function == .sincos: i.a
         default: nil
         }
@@ -102,10 +109,13 @@ private struct Following {
         switch i.op {
         case .load, .atomic: return does(i.a)
         case .call where i.function == .matrixLoad: return does(i.a)
+        case .readTexture: return does(i.a)
+        case .sample where i.c == .none && does(i.a): return true
         // Somebody wants it to count as a constant.
         case .reinterpret where i.x == 1: return false
-        default: return anyOperand(i) { $0.isInstruction && old.instructions[$0.index].type.form != .pointer && changes[$0.index] }
+        default: break
         }
+        return anyOperand(i) { $0.isInstruction && !old.instructions[$0.index].type.leads && changes[$0.index] }
     }
     private func isMadeOfBits(_ i: Instruction) -> Bool {
         if i.type.scalar.isFloat { return false }
@@ -123,19 +133,22 @@ private struct Following {
         var phis: [(new: Ref, of: Instruction)] = [], zeros: [Node] = []
         /// What takes the place of a change if there is none.
         func none(_ t: ValueType) -> Node { zeros.first { $0.type == t } ?? Node(every: t.with(.float), 0) }
+        // One that only has textures doesn't ask where its arguments are.
+        if !old.instructions.contains(where: { $0.op == .arguments }) { for a in arrays { _ = another(of: a) } }
         for (n, i) in old.instructions.enumerated() where i.type.form != .nothing || i.hasEffect {
             Recording.with { $0.math = i.math; $0.repeatStep(n) }
             beside += [Node?](repeating: nil, count: Recording.with { $0.program.instructions.count } - old.instructions.count - beside.count)
             let place = beside.count - 1
             if i.op == .arguments {
                 // Whatever is the same for the whole program has to be there before any loop begins.
-                let given = arrays.map { a in let f = old.fields[a]; return Recording.node(f.type) { $0.buffer(f.kind, f.type, stride: f.stride, each: f.each).pointer } }
+                var given: [Node] = []
+                for a in arrays { given.append(another(of: a)) }
                 pointers = fields.map { f in arrays.firstIndex(of: f.field).map { given[$0] } }
                 for s in [Scalar.half, .bfloat, .float] where old.instructions.contains(where: { $0.type.form == .matrix && $0.type.scalar == s }) {
                     zeros.append(Recording.add(.call, ValueType(form: .matrix, scalar: s), Node(every: ValueType(s), 0), function: .matrixFill))
                 }
             } else if i.op == .phi {
-                if !(i.type.form == .pointer ? does(Ref(instruction: n)) : changes[n]) { continue }
+                if !(i.type.leads ? does(Ref(instruction: n)) : changes[n]) { continue }
                 let t = i.type.form == .number ? i.type.with(.float) : i.type, p = Recording.node(t) { $0.phi(t, like: n) }
                 phis.append((p.ref, i)); beside[place] = p
             } else { let c = change(n, i, none); beside[place] = c }
@@ -145,8 +158,16 @@ private struct Following {
             Recording.with { $0.complete(p.new, with: given) }
         }
     }
+    /// The next argument: another one of field `a`, for its changes. Gives where it is, if it is an array.
+    private mutating func another(of a: Int) -> Node {
+        let f = old.fields[a]
+        if f.kind == .texture { textures.append((a, Recording.with { $0.handles(.texture, f.type, count: f.count) })); return .none }
+        return Recording.node(f.type) { $0.buffer(f.kind, f.type, stride: f.stride, each: f.each).pointer }
+    }
     /// Beside each of `fields`, where its changes are.
     private var pointers: [Node?] = []
+    /// The fields of textures, and those of their changes.
+    private var textures: [(field: Int, beside: Int)] = []
     /// How much a value of the old program changes, which was written down already, or where the changes are beside what a pointer leads to.
     private func change(of r: Ref) -> Node? { let n = resolved(r).index - old.instructions.count; return r.isInstruction && n >= 0 && n < beside.count ? beside[n] : nil }
     /// A step once more, with other operands.
@@ -161,9 +182,10 @@ private struct Following {
     private func change(_ n: Int, _ i: Instruction, _ none: (ValueType) -> Node) -> Node? {
         /// The change of something that is written somewhere or handed on as it is.
         func full(_ r: Ref) -> Node { let t = old.type(of: r); return (change(of: r) ?? none(t)).converted(to: t.scalar) }
-        if i.type.form == .pointer {
+        if i.type.leads {
             guard does(Ref(instruction: n)) else { return nil }
             switch i.op {
+            case .handle: if let t = textures.first(where: { $0.field == Int(i.x) }) { var i = i; i.x = Int32(t.beside); return again(i, nil) }; lost("textures of this kind")
             case .room, .groupRoom: return again(i, nil)
             case .address, .reinterpret: return again(i, change(of: i.a))
             case .select: return again(i, change(of: i.a), change(of: i.b))
@@ -181,9 +203,23 @@ private struct Following {
             return again(i, change(of: i.a)).converted(to: .float)
         case .atomic:
             guard does(i.a), memory(i)!.type.scalar.isFloat else { return nil }
-            guard let k = AtomicKind(rawValue: i.x), [.load, .store, .exchange, .add, .subtract].contains(k) else { lost("the least or the largest of an atomic number") }
+            guard let k = AtomicKind(rawValue: i.x), [.load, .store, .exchange, .add, .subtract].contains(k) else { lost("what is done with an atomic number here (\(i.x))") }
             let before = again(i, change(of: i.a), i.b == .none ? nil : full(i.b))
             return i.type.form == .nothing ? nil : before.converted(to: .float)
+        // What is seen changes with the pixels, and with where one looks. Whether a depth is nearer than another changes with neither of them, but only all at once.
+        case .sample where changes[n]:
+            let moved = Step(n).change { change(of: $0) }
+            return does(i.a) && i.c == .none ? { let seen = again(i, change(of: i.a)).converted(to: .float); return moved.map { $0 + seen } ?? seen }() : moved
+        case .readTexture where changes[n]: return again(i, change(of: i.a)).converted(to: .float)
+        case .otherPixel where changes[n]:
+            guard let first = change(of: i.a), case let read = Shaders.instruction(first.ref.index) else { return nil }
+            return again(i, read.op == .convert ? Recording.node(of: read.a) : first).converted(to: .float)
+        case .writeTexture:
+            guard does(i.a), let beside = change(of: i.a) else { return nil }
+            func now(_ r: Ref) -> Node { r == .none ? .none : Recording.node(of: resolved(r)) }
+            let all = old.operands[Int(i.x)..<Int(i.x + i.y)]
+            Recording.add(.writeTexture, .nothing, beside, now(i.b), now(i.c), many: all.dropLast().map(now) + [full(all.last!)])
+            return nil
         case .call where i.function.isOfMany: return together(n, i, full)
         case .call where i.function == .sincos:
             guard let angle = change(of: i.a) else { return nil }
@@ -196,7 +232,7 @@ private struct Following {
         case .add, .subtract, .multiply, .divide, .remainder, .select, .convert, .splat, .extract, .insert, .shuffle, .call: return changes[n] ? Step(n).change { change(of: $0) } : nil
         default:
             // What is only asked about a number doesn't change with it.
-            if changes[n] || i.hasEffect && i.op != .note, anyOperand(i, { $0.isInstruction && old.instructions[$0.index].type.form == .number && changes[$0.index] }) { lost("a texture, a ray, or what else isn't arithmetic (\(i.op.rawValue))") }
+            if changes[n] || i.hasEffect && i.op != .note, anyOperand(i, { $0.isInstruction && old.instructions[$0.index].type.form == .number && changes[$0.index] }) { lost("a ray, or what else isn't arithmetic (\(i.op.rawValue))") }
             return nil
         }
     }
@@ -228,4 +264,8 @@ private struct Following {
         default: lost("a function of many threads that isn't a sum (\(i.function.rawValue))")
         }
     }
+}
+extension ValueType {
+    /// Whether it leads to something that may change: memory, or a texture.
+    fileprivate var leads: Bool { form == .pointer || form == .texture }
 }

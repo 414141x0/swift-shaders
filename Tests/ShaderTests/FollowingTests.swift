@@ -1,4 +1,5 @@
 import Foundation
+import Metal
 import Shaders
 import Testing
 
@@ -140,5 +141,69 @@ import Testing
             for i in 0..<8 where !(abs(wanted[i] - got[i]) <= 1e-3 * max(1, abs(wanted[i]))) { Issue.record("program \(seed), \(i): \(got[i]), and not \(wanted[i])"); break }
         }
         #expect(moving > 7 * count)
+    }
+
+    // MARK: Textures
+
+    /// A picture with four floats for each pixel, and smaller ones of it.
+    private func picture(_ size: Int, _ seed: Int, writable: Bool = false) -> any MTLTexture {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: size, height: size, mipmapped: !writable)
+        d.usage = writable ? [.shaderRead, .shaderWrite] : .shaderRead
+        let t = Machine.shared.device.makeTexture(descriptor: d)!
+        for l in 0..<d.mipmapLevelCount {
+            let n = max(size >> l, 1), x = (0..<n * n * 4).map { Float(($0 * 7919 + seed * 104_729 + l * 31) % 2003) / 1001.5 - 1 }
+            unsafe t.replace(region: MTLRegionMake2D(0, 0, n, n), mipmapLevel: l, withBytes: x, bytesPerRow: 16 * n)
+        }
+        return t
+    }
+    /// Where one looks, and on which level. What comes of it has to be what a little to both sides says, and the gradient the same as the change.
+    @Test func places() throws {
+        let t = picture(16, 1), samplers = [Sampler(.linear, .repeat, levels: .linear), Sampler(.linear, .clamp, inPixels: true)]
+        for (n, sampler) in samplers.enumerated() {
+            let pixel: Float = n == 0 ? 1 / 16 : 1
+            let s = Shader.kernel("look") { p in
+                let x = p.reads(float3.self), y = p.writes(float.self), slopes = p.writes(float3.self), t = p.texture(of: Float.self), at = x[p.index]
+                func seen(_ at: float3) -> float { dot(t.sample(at.xy, sampler, level: at.z), float4(1, -2, 3, 0.5)) }
+                let (value, slope) = withGradient(at: at, seen)
+                y[p.own] = value; slopes[p.own] = slope
+            }
+            let count = 64, (both, arrays) = s.following([0])
+            #expect(arrays == [0, 2, 4])
+            // In the middle between two pixels of both levels, so that nothing bends nearby.
+            let places = (0..<count).map { k -> SIMD4<Float> in
+                let level = n == 0 ? k % 3 : 0, wide = Float(1 << level) * pixel, most = (8 >> level) - 1
+                return SIMD4((Float(2 + k * 5 % most * 2) + 0.09) * wide, (Float(2 + k * 3 % most * 2) - 0.05) * wide, Float(level) + 0.5, 0)
+            }
+            let along = (0..<count).map { k in SIMD4<Float>(Float(k % 5) - 2, Float(k % 3) - 1, k % 4 == 0 && n == 0 ? 0.3 : 0, 0) * SIMD4(pixel, pixel, 1, 1) }
+            func all(_ x: [SIMD4<Float>]) -> Argument { floats(x.flatMap { [$0.x, $0.y, $0.z, $0.w] }) }
+            let none = floats([Float](repeating: 0, count: count)), nones = floats([Float](repeating: 0, count: 4 * count))
+            func run(_ h: Float) throws -> [Float] { try Machine.shared.run(s, threads: count, [all(zip(places, along).map { $0 + h * $1 }), none, nones, .texture(t)])[1].floats }
+            let out = try Machine.shared.run(both, threads: count, [all(places), none, nones, .texture(t), all(along), none, nones]), (more, less) = try (run(1 / 8), run(-1 / 8))
+            for k in 0..<count {
+                let found = (more[k] - less[k]) * 4, change = out[4].floats[k], g = out[2].floats[4 * k..<4 * k + 3], v = along[k], by = g[4 * k] * v.x + g[4 * k + 1] * v.y + g[4 * k + 2] * v.z
+                #expect(abs(change - found) < 0.2 && abs(by - found) < 0.2, "\(n), \(k): \(change) and \(by), not \(found)")
+            }
+        }
+        // Without anything between the pixels nothing changes.
+        let s = Shader.kernel("steps") { p in let x = p.reads(float.self), y = p.writes(float.self), t = p.texture(of: Float.self); y[p.own] = withGradient(at: x[p.index]) { t.sample(float2($0, 0.3), Sampler(.nearest)).x }.gradient }
+        #expect(try Machine.shared.run(s, threads: 4, [floats([0.1, 0.2, 0.3, 0.4]), floats([1, 1, 1, 1]), .texture(t)])[1].floats == [0, 0, 0, 0])
+    }
+    /// Pictures that change, and what is painted with them.
+    @Test func pictures() throws {
+        let n = 16, s = Shader.kernel("paint") { p in
+            let from = p.texture(of: Float.self), to = p.next(MutableTexture<Float>.self), gain = p.reads(float.self), i = p.position.xy
+            let (a, b) = from.pair(min(i, uint2(14, 14))), c = from.sample((float2(i) + 0.8) / 16, Sampler(.linear, .clamp), level: 0)
+            to[i] = a * b + c * c * gain[i.x] + from.read(i)
+        }
+        let (both, arrays) = s.following([0, 2])
+        #expect(arrays == [0, 1, 2])
+        let t = picture(n, 1), v = picture(n, 2), gain = (0..<n).map { Float($0) / 16 }, more = (0..<n).map { Float($0 % 5) / 8 - 0.2 }
+        func values(_ t: any MTLTexture) -> [Float] { var x = [Float](repeating: 0, count: n * n * 4); unsafe t.getBytes(&x, bytesPerRow: 16 * n, from: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0); return x }
+        func moved(_ h: Float) -> any MTLTexture { let m = picture(n, 1), x = zip(values(t), values(v)).map { $0 + h * $1 }; unsafe m.replace(region: MTLRegionMake2D(0, 0, n, n), mipmapLevel: 0, withBytes: x, bytesPerRow: 16 * n); return m }
+        func run(_ h: Float) throws -> [Float] { let to = picture(n, 3, writable: true); _ = try Machine.shared.run(s, threads: MTLSize(width: n, height: n, depth: 1), [.texture(moved(h)), .texture(to), floats(zip(gain, more).map { $0 + h * $1 })]); return values(to) }
+        let (to, change) = (picture(n, 3, writable: true), picture(n, 4, writable: true))
+        _ = try Machine.shared.run(both, threads: MTLSize(width: n, height: n, depth: 1), [.texture(t), .texture(to), floats(gain), .texture(v), .texture(change), floats(more)])
+        #expect(try values(to) == run(0))
+        for (k, (x, (a, b))) in try zip(values(change), zip(run(1 / 64), run(-1 / 64))).enumerated() where abs(x - (a - b) * 32) > 0.01 { Issue.record("\(k): \(x), and not \((a - b) * 32)"); break }
     }
 }

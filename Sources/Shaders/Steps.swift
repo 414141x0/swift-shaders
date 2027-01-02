@@ -18,7 +18,7 @@ struct Step {
     }
 
     /// How much what it makes changes if what it is made of does. Most steps do the same for each lane, and then it doesn't matter which way one goes.
-    func change(now: (Ref) -> Ref = { $0 }, _ slope: (Ref) -> Node?) -> Node? {
+    func change(now: @escaping (Ref) -> Ref = { $0 }, _ slope: (Ref) -> Node?) -> Node? {
         let i = instruction, t = i.type.with(.float)
         func of(_ r: Ref) -> Node? { slope(resolved(r)) }
         func zero(_ r: Ref) -> Node { Node(every: Recording.node(of: resolved(r)).type.with(.float), 0) }
@@ -31,6 +31,7 @@ struct Step {
             func value(_ r: Ref) -> Node { Recording.node(of: now(resolved(r))).converted(to: .float) }
             let parts = [of(i.a).map { Recording.add(.call, t, $0, value(i.b), function: .dot) }, of(i.b).map { Recording.add(.call, t, value(i.a), $0, function: .dot) }].compactMap { $0 }
             return parts.count == 2 ? parts[0] + parts[1] : parts.first
+        case .sample: return Looks(i, now: now).change(of)
         case .reinterpret where i.isOwn: fail("a way of your own in an `If` or a loop: put it around that")
         default:
             var sum: Node?
@@ -47,7 +48,7 @@ struct Step {
     /// - Parameters:
     ///   - now: Where a value is, if the step is a part of something that was written down once more.
     ///   - isWanted: Of which operands somebody wants to know it.
-    func shares(of g: Node, now: (Ref) -> Ref = { $0 }, _ isWanted: (Ref) -> Bool) -> [(to: Ref, slope: Node)] {
+    func shares(of g: Node, now: @escaping (Ref) -> Ref = { $0 }, _ isWanted: (Ref) -> Bool) -> [(to: Ref, slope: Node)] {
         let i = instruction, n = self.number
         var all: [(to: Ref, slope: Node)] = []
         func give(_ r: Ref, _ slope: @autoclosure () -> Node) { let r = resolved(r); if isWanted(r) { all.append((r, slope())) } }
@@ -149,6 +150,7 @@ struct Step {
                 give(i.a, all * value(i.b)); give(i.b, all * value(i.a))
             default: fail("a function that it doesn't know (\(i.function.rawValue))")
             }
+        case .sample: for s in Looks(i, now: now).shares(of: g, isWanted) { give(s.to, s.slope) }
         case .reinterpret: fail("the bits of a number")
         default: fail("something that isn't arithmetic (\(i.op.rawValue))")
         }

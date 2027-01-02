@@ -111,6 +111,8 @@ private func write(_ all: [Piece], _ v: [Local<uint>], _ leave: Leave) {
         #expect(products[1] == products[0] + 1)
     }
     /// What was worked out in a branch can't be used behind it, unless a variable has taken it out of there.
+    // Only there a test can have a process of its own.
+    #if os(macOS)
     @Test func nothingLeavesItsBlock() async {
         await #expect(processExitsWith: .failure) {
             _ = Shader.kernel("wrong") { p in let to = p.writes(float.self); var x = float(p.index); If(x > 3) { x = x * 2 }; to[p.own] = x }
@@ -128,6 +130,7 @@ private func write(_ all: [Piece], _ v: [Local<uint>], _ leave: Leave) {
             }
         }
     }
+    #endif
 
     /// What people read of a shader.
     @Test func text() {

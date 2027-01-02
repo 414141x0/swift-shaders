@@ -48,7 +48,8 @@ struct Lowering {
         // What has to be there wherever the GPU goes comes first.
         if signature.parameters.contains(.kept) { kept = (program.tile?.types ?? []).indices.map { field(signature.value(.kept), $0) } }
         prepareRays(&m)
-        var phis: [(record: Int, instruction: Int)] = [], held = program.loopsToHold
+        let loops = program.loopsToHold, ends = loops.filter { $0.isAround }.map { $0.end }
+        var phis: [(record: Int, instruction: Int)] = [], held = loops.map { $0.begin }
         for i in 0..<n {
             let x = program.instructions[i]
             if x.op == .phi { phis.append((body.records.count, i)); values[i] = make(16, []); continue }
@@ -60,6 +61,8 @@ struct Lowering {
             // From the lowest: an old one for all, no NaN, no ∞, no sign of zero, reciprocals, contraction, approximations, another order.
             flags = switch math { case .precise: 0; case .relaxed: 0b1111_1000; case .finite: 0b1111_1110 }
             values[i] = lower(x, i, &m)
+            // And it turns one around others less, if its rounds are to stay as they are.
+            if ends.contains(i) { body.loops.append((body.records.count - 1, m.leavesRounds())) }
         }
         for p in phis {
             let x = program.instructions[p.instruction]

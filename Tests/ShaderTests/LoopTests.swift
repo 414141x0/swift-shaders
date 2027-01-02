@@ -113,7 +113,7 @@ import Testing
             }
         }
     }
-    /// How many of them: more with `LOOPS=4000`, after the driver or what is written for it has changed. Of 12 000, two are still wrong, and four of the pairs.
+    /// How many of them: more with `LOOPS=4000`, after the driver or what is written for it has changed. Of 12 000, one is still wrong, and two of the pairs.
     @Test(arguments: [false, true]) func byChance(pairs: Bool) throws {
         for seed in 0..<(ProcessInfo.processInfo.environment["LOOPS"].flatMap { Int($0) } ?? 150) {
             var chance = Chance(state: UInt64(seed) &* 77)

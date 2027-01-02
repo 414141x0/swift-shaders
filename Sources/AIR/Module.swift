@@ -188,6 +188,14 @@ struct Module {
         metadata.append((3, "", operands))
         return metadata.count - 1
     }
+    /// What is said at the end of a loop, so that the compiler leaves its rounds as they are. Each loop has one of its own, which begins with itself.
+    mutating func leavesRounds() -> Int {
+        let what = node([.text("llvm.loop.unroll.disable")]), n = metadata.count
+        metadata.append((5, "", [.number(n + 1), .number(what + 1)]))
+        hasLoops = true
+        return n
+    }
+    private var hasLoops = false
     mutating func name(_ n: String, _ nodes: [Int]) { if !nodes.isEmpty { named.append((n, nodes)) } }
 
     // MARK: Writing
@@ -219,6 +227,8 @@ struct Module {
             write(Record(code: c.code, operands: c.operands), &s, 0, 0)
         }
         s.endBlock()
+        // The number that is usual for what is said about loops.
+        if hasLoops { s.beginBlock(22); s.record(6, number: 18, text: "llvm.loop"); s.endBlock() }
         s.beginBlock(15)
         for m in metadata { if m.code == 1 { s.record(1, text: m.text) } else { write(Record(code: m.code, operands: m.operands), &s, 0, 0) } }
         for n in named { s.record(4, text: n.name); s.record(10, n.nodes) }
@@ -241,6 +251,7 @@ struct Module {
         let first = globals.count + functions.count + constants.count
         var next = first + b.parameterCount
         for r in b.records { write(r, &s, next, first + b.parameterCount); if r.makesValue { next += 1 } }
+        if !b.loops.isEmpty { s.beginBlock(16); for l in b.loops { s.record(11, [l.record, 18, l.node]) }; s.endBlock() }
         s.endBlock()
     }
     private func write(_ r: Record, _ s: inout BitStream, _ next: Int, _ results: Int) {
@@ -280,7 +291,11 @@ struct Module {
 }
 
 /// The instructions of one function.
-struct Body { var records: [Record] = [], parameterCount = 0, blockCount = 0 }
+struct Body {
+    var records: [Record] = [], parameterCount = 0, blockCount = 0
+    /// What is said about loops, each at the jump that ends it.
+    var loops: [(record: Int, node: Int)] = []
+}
 
 extension TextureShape {
     /// What the GPU's functions call it.
