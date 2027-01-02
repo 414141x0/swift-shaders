@@ -115,11 +115,26 @@ struct Lowering {
     }
     static func sign(_ t: ValueType) -> String { t.scalar.isFloat ? ".f" : t.scalar.isSigned ? ".s" : ".u" }
 
+    // MARK: Short numbers that are shifted
+
+    /// Numbers of 16 bits in 32, with nothing above them.
+    private mutating func widened(_ r: Ref, _ m: inout Module) -> Value { cast(1, value(r, &m), m.type(type(r).with(.uint32))) }
+    /// Short numbers that are in 32 bits, moved down by as many bits as another one says. The A14 takes what is above 16 bits down as well if it is told to do so with short numbers (iOS 27.3).
+    private mutating func shiftedDown(_ x: Value, _ n: Value, _ t: ValueType, _ m: inout Module) -> Value { cast(0, binary(8, x, n, 0), m.type(t)) }
+    /// The same for turning them: they are there twice, one above the other.
+    mutating func turned(_ i: Instruction, _ m: inout Module) -> Value {
+        let t = i.type, wide = t.with(.uint32), x = widened(i.a, &m)
+        func all(_ n: UInt64) -> Value { m.constant(Constant(wide, [n, n, n, n])) }
+        let twice = binary(11, x, binary(7, x, all(16), 0), 0), n = binary(10, widened(i.b, &m), all(15), 0)
+        return shiftedDown(binary(7, twice, n, 0), all(16), t, &m)
+    }
+
     // MARK: Instructions
 
     mutating func lower(_ i: Instruction, _ number: Int, _ m: inout Module) -> Value {
         let t = i.type, isFloat = t.scalar.isFloat
         switch i.op {
+        case .shiftRight where t.scalar == .uint16 && !i.b.isConstant: return shiftedDown(widened(i.a, &m), widened(i.b, &m), t, &m)
         case .add, .subtract, .multiply, .divide, .remainder, .and, .or, .xor, .shiftLeft, .shiftRight:
             let opcode = switch i.op {
             case .add: 0
@@ -139,7 +154,7 @@ struct Lowering {
             let predicate = of.isFloat ? [1, 14, 4, 5][place] : of.isSigned ? [32, 33, 40, 41][place] : [32, 33, 36, 37][place]
             return make(28, [.back(value(i.a, &m)), .back(value(i.b, &m)), .number(predicate)])
         case .select: return make(29, [.back(value(i.a, &m)), .back(value(i.b, &m)), .back(value(i.c, &m))])
-        case .convert: return convert(i, &m)
+        case .convert: return convert(value(i.a, &m), type(i.a), t, &m)
         case .reinterpret: return cast(11, value(i.a, &m), m.type(t))
         case .call: return callFunction(i, &m)
         case .splat: return splat(value(i.a, &m), t, &m)
@@ -157,7 +172,11 @@ struct Lowering {
             // A handle is where the pointer only says that there are bytes.
             let p = value(i.a, &m)
             if i.x == 1 { return call(m.declared(key(i, type(i.a)) | 1 << 40, .changes, m.type(t), [m.type(type(i.a))]) { "air.load.device_coherent" + Lowering.coherent(t) }, [p]) }
-            return load(t, t.form == .number ? p : cast(11, p, m.pointer(to: m.type(t), type(i.a).space)), &m, alignment: Int(i.y))
+            let found = load(t, t.form == .number ? p : cast(11, p, m.pointer(to: m.type(t), type(i.a).space)), &m, alignment: Int(i.y))
+            guard t.form == .pointer, i.c != .none else { return found }
+            // The place may be among what never changes, which is another kind of memory to the compiler, but not to the GPU.
+            let long = m.type(ValueType(.uint64)), isThere = make(28, [.back(value(i.c, &m)), .back(m.zero(type(i.c))), .number(33)])
+            return make(29, [.back(found), .back(cast(10, cast(9, p, long), m.type(t))), .back(isThere)])
         case .store where i.x == 1:
             let t = type(i.b)
             return call(m.declared(key(i, type(i.a)) | 1 << 40, .changes, m.type(.nothing), [m.type(t), m.type(type(i.a))]) { "air.store.device_coherent" + Lowering.coherent(t) }, [value(i.b, &m), value(i.a, &m)], makesValue: false)
@@ -253,9 +272,10 @@ struct Lowering {
     /// What a declared function is known by: the instruction and a type of it.
     func key(_ i: Instruction, _ t: ValueType) -> UInt64 { UInt64(i.op.rawValue) << 56 | UInt64(i.function.rawValue) << 48 | UInt64(t.key) }
 
-    mutating func convert(_ i: Instruction, _ m: inout Module) -> Value {
-        let from = type(i.a), to = i.type, a = value(i.a, &m), x = from.scalar, y = to.scalar, t = m.type(to)
+    mutating func convert(_ a: Value, _ from: ValueType, _ to: ValueType, _ m: inout Module) -> Value {
+        let x = from.scalar, y = to.scalar, t = m.type(to)
         if x == y { return a }
+        if (x == .bfloat || y == .bfloat) && (to.lanes > 1 || x != .float && y != .float) { return converted(a, from, to, &m) }
         if x == .float && y.isFloat { return cast(7, a, t) }
         if y == .float && x.isFloat { return cast(8, a, t) }
         if y == .bool { return make(28, [.back(a), .back(m.zero(from)), .number(x.isFloat ? 14 : 33)]) }
@@ -263,11 +283,12 @@ struct Lowering {
             if x != .bool && x.byteCount == y.byteCount { return a }
             return cast(x != .bool && x.byteCount > y.byteCount ? 0 : x.isSigned ? 2 : 1, a, t)
         }
-        let f = m.declared(key(i, to) | UInt64(x.rawValue) << 40, .none, t, [m.type(from)]) {
-            let (into, of) = (Lowering.sign(to) + Lowering.suffix(to), Lowering.sign(from) + Lowering.suffix(from))
-            return "air.convert" + into + of
-        }
-        return call(f, [a])
+        return converted(a, from, to, &m)
+    }
+    /// By the GPU's own function. Several `bfloat` at once have to go this way, and a single one may not: the A14 breaks off while it compiles the first, and hangs with the second if it comes from a group's memory (iOS 27.3).
+    private mutating func converted(_ a: Value, _ from: ValueType, _ to: ValueType, _ m: inout Module) -> Value {
+        let key = UInt64(Op.convert.rawValue) << 56 | UInt64(from.scalar.rawValue) << 40 | UInt64(to.key)
+        return call(m.declared(key, .none, m.type(to), [m.type(from)]) { "air.convert" + Lowering.sign(to) + Lowering.suffix(to) + Lowering.sign(from) + Lowering.suffix(from) }, [a])
     }
 
     /// A texture or a sampler.

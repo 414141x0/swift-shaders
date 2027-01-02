@@ -252,7 +252,8 @@ private struct Kept: Varyings { var hidden = bool(false), name = uint(), layer =
     }
 
     /// Lines and points of a mesh shader, of which some are left out.
-    @Test(arguments: [MeshKind.lines, .points, .triangles]) func meshes(_ kind: MeshKind) throws {
+    /// The A14 mixes up which line or point is in which layer, and also with shaders in Metal's own language. It does well with triangles.
+    @Test(arguments: Machine.isNewer ? [MeshKind.lines, .points, .triangles] : [.triangles]) func meshes(_ kind: MeshKind) throws {
         let p = Pass(layers: 2), n = UInt32(kind == .points ? 1 : kind == .lines ? 2 : 3)
         func make<C: Varyings>(_ c: C.Type, _ corner: @escaping @Sendable () -> C) -> Shader {
             .mesh("makes", group: 4, corners: 4 * Int(n), triangles: 4, made: kind, of: c, Kept.self) { g, out in

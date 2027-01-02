@@ -129,10 +129,10 @@ import Testing
         }
         // The samplers don't all do the same. Only what an M4 doesn't know, the least and the most, is as if it weren't said.
         let samplers = (24..<35).map { k in (0..<64).map { t in a[0][(t * 37 + k) * 4] } }
-        for i in 0..<11 { for j in 0..<i where samplers[i] == samplers[j] && ![6, 7].contains(j) && i != 7 { Issue.record("\(i) and \(j) do the same") } }
+        if Machine.isNewer { for i in 0..<11 { for j in 0..<i where samplers[i] == samplers[j] && ![6, 7].contains(j) && i != 7 { Issue.record("\(i) and \(j) do the same") } } }
     }
     /// Numbers in textures that many threads change at once.
-    @Test func atomics() throws {
+    @Test(.onNewerGPUs) func atomics() throws {
         func make(_ format: MTLPixelFormat, _ type: MTLTextureType = .type2D, layers: Int = 1) -> any MTLTexture {
             let d = MTLTextureDescriptor(); d.textureType = type; d.pixelFormat = format; d.width = 4; d.height = 4; d.arrayLength = layers; d.usage = [.shaderRead, .shaderWrite, .shaderAtomic]; d.storageMode = .shared
             let t = m.device.makeTexture(descriptor: d)!

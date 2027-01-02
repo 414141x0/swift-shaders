@@ -13,7 +13,7 @@ public struct Recorder: Sendable {
     /// For a value that turned out to be another one.
     var same = Notes(Ref.none)
     /// The largest that some values can be, where it doesn't follow from how they are made.
-    var limits = Notes(UInt32.max)
+    var limits = Notes(UInt32.max), ends = Notes(Ref.none)
     var frames: [Frame] = []
     /// The struct of all arguments, and how many of them are buffers.
     let arguments = Ref(instruction: 1)
@@ -123,6 +123,10 @@ public struct Recorder: Sendable {
 
     /// Says that `r` is never more than `most` from here on.
     public mutating func limit(_ r: Ref, to most: UInt32) { if r.isInstruction { limits[r] = most } }
+    /// Says that `r` is less than `end` from here on, whatever that is.
+    public mutating func limit(_ r: Ref, below end: Ref) { if r.isInstruction && end.isInstruction { ends[r] = end } }
+    /// Whether it is certain that `r` is less than `end`.
+    public func isBelow(_ r: Ref, _ end: Ref) -> Bool { r.isInstruction && end.isInstruction && ends[r] == end }
     /// The largest that a whole number without a sign can be, as far as one can tell from how it is made. What is known to be inside of an array needn't be checked.
     public func largest(_ r: Ref, depth: Int = 0) -> UInt32 {
         if let c = known(r) { return c.bits.x > UInt64(UInt32.max) ? .max : c.uint }

@@ -61,7 +61,7 @@ private func ray(_ p: KernelInputs, near: float = 0) -> Ray {
 }
 private let sameRay = "ray r; { float2 at = float2(i % 64, i / 64) / 32 - 0.98; r = ray(float3(0.1, 0.2, -5), float3(at * 0.45, 1), 0, INFINITY); }\n"
 
-@Suite struct RayTests {
+@Suite(.onNewerGPUs) struct RayTests {
     private let space = Space()
     /// Where both differ. What is small as bits is a whole number, and has to be the same.
     private func near(_ a: [UInt32], _ b: [UInt32]) -> Int? {

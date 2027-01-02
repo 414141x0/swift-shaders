@@ -17,6 +17,7 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
     /// `a` + `b` · `x` + `y` bytes.
     case address
     /// `y` is what the place is a multiple of, if that is less than the size. `b` of `load` is whoever writes there before, if nobody else needs it.
+    /// `c` of one that gives a pointer is how much there is where it leads. If that is nothing, it leads back to the place where it was found, so that nobody ever looks at address 0.
     case load, store
     /// Where the first number of `Program.tables[x]` is.
     case table

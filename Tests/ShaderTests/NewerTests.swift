@@ -55,7 +55,7 @@ private struct Kept: Parts {
     }
 
     /// Numbers that a `half` can't keep go to the nearest one, or to the one nearer to zero.
-    @Test func rounding() throws {
+    @Test(.onNewerGPUs) func rounding() throws {
         func make() -> any MTLTexture { m.texture(.r16Float, 64, 1, [.shaderRead, .shaderWrite]) }
         let pictures = [make(), make()], numbers = (0..<64).map { (Float($0) - 31.3) * 1.000_37 }
         let s = Shader.kernel("rounds") { p in

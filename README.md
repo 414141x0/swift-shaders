@@ -142,7 +142,7 @@ Tools/compare.sh before after
 - Long formulas with many literals can take Swift's type checker forever. Give parts of them names.
 - A `var` outside of `@OnGPU` is one of Swift: in an `If` it changes while the shader is written down, and not on the GPU. Use `@Local var` there. If a value from inside of an `If` is used outside, you are told.
 - Colours with fewer than four lanes are opaque.
-- All tests pass on an M4 Pro and on an iPhone with an A19 Pro.
+- All tests pass on an M4 Pro, on an iPhone with an A19 Pro and on one with an A14. Rays from addresses, a rounding mode for pixels and lines and points in several layers need the Apple 9 family, that is M3, A17 Pro or newer: older GPUs don't have them, or get them wrong.
 - Rays need Metal 4, and no simulator has it. Samplers that take the least or the largest, and values of each corner of a triangle, need a GPU of the Apple 10 family.
 - Loops of Swift write down every step. That is right for what is innermost; around it `For` is better, because the driver takes long for thousands of steps, as the table above says. And writing a shader down takes the processor some microseconds each time, so keep a kernel, or a plan, for what is done again and again.
 - Apple's compiler counts too many ones if `popcount` gets the lower 8 or 16 bits of a number that is also used as a whole: it counts those of the whole. So ones are always counted in 32 bits here, after the others were taken away.
@@ -152,7 +152,7 @@ Tools/compare.sh before after
 ## Add it
 
 ```swift
-.package(url: "https://github.com/414141x0/swift-shaders.git", .upToNextMinor(from: "0.2.4"))
+.package(url: "https://github.com/414141x0/swift-shaders.git", .upToNextMinor(from: "0.2.5"))
 ```
 
 and `.product(name: "Shaders", package: "swift-shaders")` and `"ShaderDialect"` to the target. Needs Swift 6.4 and macOS, iOS, tvOS or visionOS 27. To run shaders, take [swift-gpu](https://github.com/414141x0/swift-gpu).

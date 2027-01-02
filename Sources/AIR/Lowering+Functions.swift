@@ -9,15 +9,18 @@ extension Lowering {
         case .pack, .unpack: if let p = Packing(rawValue: i.x), p.rounds { return i.function == .pack ? pack(i, p, &m) : unpack(i, p, &m) }
         default: break
         }
+        if i.function == .rotate, i.type.scalar.byteCount == 2 { return turned(i, &m) }
         // The GPU only adds and multiplies `bfloat`. Everything else goes by way of `float`.
         // Ones are counted in 32 bits: in fewer, the M4 also counts some of what is above them if a number is compared as well (Metal 32023.922 with macOS 27.3).
-        func wide(_ t: ValueType) -> ValueType { t.scalar == .bfloat ? t.with(.float) : i.function == .popcount && t.scalar.byteCount < 4 ? t.with(.uint32) : t }
+        // Whoever wants it exact gets a sine of 16 bits by way of `float` too. The A14's own is off by a tenth far from zero.
+        let isExact = isPrecise && i.function.isCurve
+        func wide(_ t: ValueType) -> ValueType { t.scalar == .bfloat || isExact && t.scalar == .half ? t.with(.float) : i.function == .popcount && t.scalar.byteCount < 4 ? t.with(.uint32) : t }
         var types: [Int] = [], values: [Value] = []
         for r in [i.a, i.b, i.c] where r != .none {
             let t = type(r), v = value(r, &m)
             types.append(m.type(wide(t)))
-            let isShort = i.function == .popcount && t.scalar.byteCount < 4
-            values.append(t.scalar == .bfloat && t.form == .number ? cast(8, v, m.type(wide(t))) : isShort ? cast(1, v, m.type(wide(t))) : v)
+            // What is counted is without a sign.
+            values.append(t.form != .number ? v : convert(v, i.function == .popcount ? t.with(t.scalar.byteCount == 1 ? .uint8 : t.scalar.byteCount == 2 ? .uint16 : t.scalar) : t, wide(t), &m))
         }
         let isFast = type(i.a).scalar == .float && !isPrecise && i.function.hasFastForm, of = wide(type(i.a)), t = wide(i.type), s = Lowering.suffix(of), name = i.function.airName
         var k = key(i, of) | (isPrecise ? 1 << 47 : 0)
@@ -46,7 +49,7 @@ extension Lowering {
             return "air." + name + (i.function.minds ? Lowering.sign(of) : "") + s
         }
         let result = call(f, values, flags: t.scalar.isFloat && t.form == .number ? flags : 0)
-        return t == i.type ? result : cast(i.type.scalar.isFloat ? 7 : 0, result, m.type(i.type))
+        return t.form == .number ? convert(result, t, i.type, &m) : result
     }
     /// What Metal calls a way of packing.
     private static func form(_ x: Int32) -> String {
@@ -115,6 +118,8 @@ extension Lowering {
 extension Function {
     /// Whether there is a quicker form that is a little less exact.
     var hasFastForm: Bool { rawValue <= Function.sincos.rawValue }
+    /// Whether it is worked out step by step, such as a sine.
+    var isCurve: Bool { rawValue <= Function.powr.rawValue || Function.asinh.rawValue...Function.tanpi.rawValue ~= rawValue }
     /// Whether the one for numbers with a fraction has an f before its name.
     var isOfAll: Bool { switch self { case .abs, .min, .max, .min3, .max3, .median3: true; default: false } }
     /// Whether the function for whole numbers says in its name whether they have a sign.

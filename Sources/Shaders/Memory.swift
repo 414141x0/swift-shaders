@@ -20,17 +20,26 @@ extension Value where T == UInt32 {
     /// The last one there is. If there are none, the host has made room for one.
     private let total: uint, last: uint
     private var start: uint?
+    /// How many bytes of nothing but zeros are there if the array is an empty one. It is `nil` if there is room for one of them in any case.
+    private var zeros: Int?
     /// Whether other groups see what is written here while they run.
     var isCoherent = false
 
-    package init(pointer: Node, count: uint, stride: Int, number: Int = 0) { self.pointer = pointer; self.count = count; self.stride = stride; self.number = number; total = count; last = count.node.isKnown ? uint(UInt32(truncatingIfNeeded: max(count.node.bits.x, 1) - 1)) : max(count, 1) - 1 }
+    package init(pointer: Node, count: uint, stride: Int, number: Int = 0, zeros: Int? = nil) { self.zeros = zeros; self.pointer = pointer; self.count = count; self.stride = stride; self.number = number; total = count; last = count.node.isKnown ? uint(UInt32(truncatingIfNeeded: max(count.node.bits.x, 1) - 1)) : max(count, 1) - 1 }
 
     /// Where one of them is, or a part of it that is `offset` bytes behind its beginning.
     package func address(_ i: uint, _ type: ValueType, offset: Int = 0) -> Node {
         let i = start.map { $0 + i } ?? i
-        let inside = i.upTo(last), isSafe = inside.node.ref == i.node.ref && inside.node.bits == i.node.bits
+        // A loop over all of them never leads out.
+        let isBelow = Recording.with { $0.isBelow(i.node.ref, total.node.ref) }, inside = isBelow ? i : i.upTo(last), isSafe = inside.node.ref == i.node.ref && inside.node.bits == i.node.bits
         if !isSafe, Recording.with({ $0.tells }) { tell(i) }
         return Recording.add(.address, .pointer(to: type, in: pointer.type.space), pointer, inside.node, x: stride, y: offset)
+    }
+    /// What is at a place, and zeros if the array is an empty one.
+    fileprivate func value<V: ShaderValue>(_ i: uint, offset: Int = 0) -> V {
+        func found() -> V { loaded(address(i, V.shaderType, offset: offset), isCoherent) }
+        guard let zeros, offset + V.shaderType.byteCount > zeros, !Recording.with({ $0.isBelow((start.map { $0 + i } ?? i).node.ref, total.node.ref) }) else { return found() }
+        return Function { give in If(total > 0) { give(found()) } }
     }
     /// The same for those who have made sure that there is one.
     package func place(_ i: uint, _ type: ValueType) -> Node { Recording.add(.address, .pointer(to: type, in: pointer.type.space), pointer, (start.map { $0 + i } ?? i).node, x: stride) }
@@ -46,12 +55,21 @@ extension Value where T == UInt32 {
     package func bound(stride n: Int) -> Memory {
         if n == stride { return self }
         let all = count * uint(stride) / uint(n)
-        return start != nil ? Memory(pointer: address(0, pointer.type.pointee), count: all, stride: n) : Memory(pointer: pointer, count: all, stride: n, number: number)
+        return start != nil ? Memory(pointer: address(0, pointer.type.pointee), count: all, stride: n, zeros: zeros) : Memory(pointer: pointer, count: all, stride: n, number: number, zeros: zeros)
     }
     /// An array that lies in a struct.
-    func row(_ i: uint, _ offset: Int, _ count: Int, _ stride: Int) -> Memory { Memory(pointer: address(i, ValueType(.uint8), offset: offset), count: uint(count), stride: stride) }
+    func row(_ i: uint, _ offset: Int, _ count: Int, _ stride: Int) -> Memory {
+        Memory(pointer: address(i, ValueType(.uint8), offset: offset), count: zeros == nil ? uint(count) : select(total > 0, uint(count), 0), stride: stride, zeros: zeros.map { max($0 - offset, 0) })
+    }
+    /// An array that is somewhere else, and of which a struct says where.
+    func array(_ i: uint, _ offset: Int, _ stride: Int) -> Memory {
+        let count: uint = value(i, offset: offset + 8)
+        // Who says that there is nothing has zeros instead, and these are what one finds then.
+        let pointer = Recording.add(.load, .pointer(to: ValueType(.uint8), in: .device), address(i, ValueType(.uint64), offset: offset), .none, count.node)
+        return Memory(pointer: pointer, count: count, stride: stride, zeros: 12)
+    }
     /// The same with nothing left out in front.
-    package var whole: Memory { start == nil ? self : Memory(pointer: address(0, pointer.type.pointee), count: count, stride: stride) }
+    package var whole: Memory { start == nil ? self : Memory(pointer: address(0, pointer.type.pointee), count: count, stride: stride, zeros: zeros) }
     /// Only so many of them.
     package func upTo(count n: uint) -> Memory { var m = self; m.count = count.node.isKnown && n.node.isKnown && n.node.bits.x <= count.node.bits.x ? n : min(n, count); return m }
     /// Does something with the place of `size` numbers in a row, if there are so many. It is moved back if it would lead beyond the end.
@@ -86,7 +104,7 @@ public struct Reads<T>: Sendable {
     @_disfavoredOverload public subscript(i: uint) -> Element<T> { Element(memory: memory, index: i) }
 }
 extension Reads where T: HostValue {
-    public subscript(i: uint) -> T.Shader { loaded(memory.address(i, T.shaderType)) }
+    public subscript(i: uint) -> T.Shader { memory.value(i) }
     public subscript<I: HostInteger>(i: Value<I>) -> T.Shader { @_disfavoredOverload get { self[uint(i)] } }
 }
 
@@ -166,7 +184,7 @@ extension Reads {
 
 /// Where an array is, as a value that can itself be in an array or in a struct. So shaders find their way from one to the next, without being told about all of them.
 ///
-/// The host makes it of an array that it has. One that is all zeros has nothing in it.
+/// The host makes it of an array that it has. One that is all zeros has nothing in it, and who looks there all the same finds zeros.
 @frozen public struct StoredArray<T>: BitwiseCopyable, Sendable {
     public let address: UInt64, count: UInt32
     public init(address: UInt64, count: UInt32) { self.address = address; self.count = count }
@@ -178,7 +196,7 @@ extension Reads {
 @dynamicMemberLookup public struct Element<T>: Sendable {
     let memory: Memory, index: uint
     var offset = 0
-    @usableFromInline func value<U: HostValue>(_ type: U.Type, at n: Int?) -> U.Shader { loaded(memory.address(index, U.shaderType, offset: offset + (n ?? 0))) }
+    @usableFromInline func value<U: HostValue>(_ type: U.Type, at n: Int?) -> U.Shader { memory.value(index, offset: offset + (n ?? 0)) }
     @usableFromInline func part<U>(at n: Int?) -> Element<U> { Element<U>(memory: memory, index: index, offset: offset + (n ?? 0)) }
     public subscript<U: HostValue>(dynamicMember field: KeyPath<T, U>) -> U.Shader { @_transparent get { value(U.self, at: MemoryLayout<T>.offset(of: field)) } }
     @_disfavoredOverload public subscript<U>(dynamicMember field: KeyPath<T, U>) -> Element<U> { @_transparent get { part(at: MemoryLayout<T>.offset(of: field)) } }
@@ -186,11 +204,7 @@ extension Reads {
     /// Several that lie in the struct itself.
     public subscript<let n: Int, U>(dynamicMember field: KeyPath<T, InlineArray<n, U>>) -> Reads<U> { @_transparent get { row(at: MemoryLayout<T>.offset(of: field), count: n) } }
     @usableFromInline func row<U>(at n: Int?, count: Int) -> Reads<U> { Reads(memory: memory.row(index, offset + (n ?? 0), count, MemoryLayout<U>.stride)) }
-    @usableFromInline func array<U>(at n: Int?) -> Reads<U> {
-        let start = offset + (n ?? 0), stride = MemoryLayout<U>.stride, type = ValueType.pointer(to: ValueType(.uint8), in: .device)
-        let pointer = Recording.add(.load, type, memory.address(index, ValueType(.uint64), offset: start)), count: uint = loaded(memory.address(index, .uint, offset: start + 8))
-        return Reads<U>(memory: Memory(pointer: pointer, count: count, stride: stride))
-    }
+    @usableFromInline func array<U>(at n: Int?) -> Reads<U> { Reads<U>(memory: memory.array(index, offset + (n ?? 0), MemoryLayout<U>.stride)) }
 }
 @dynamicMemberLookup public struct MutableElement<T>: Sendable {
     let memory: Memory, index: uint

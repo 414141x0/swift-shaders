@@ -20,7 +20,7 @@ private let samples: [Float] = (0..<64).map { Float($0) * 0.37 - 9.3 } + [0, 1, 
             ("step", { step(0.5, $0) }, { $0 < 0.5 ? 0 : 1 }), ("smoothstep", { smoothstep(-2, 3, $0) }, { let t = Swift.min(Swift.max(($0 + 2) / 5, 0), 1); return t * t * (3 - 2 * t) }),
             ("minus", { -$0 }, { -$0 }), ("half", { float(half($0)) }, { Float(Float16($0)) }), ("int", { float(int($0)) }, { Float(Int32($0)) }), ("uint", { float(uint(abs($0))) }, { Float(UInt32(Swift.abs($0))) }),
             ("bits", { float(bitsOf: uint(bitsOf: $0) ^ 0x8000_0000) }, { -$0 }), ("select", { select($0 > 0, $0, 7) }, { $0 > 0 ? $0 : 7 }), ("bool", { float($0 > 1 && !($0 > 5) || $0 < -6) }, { $0 > 1 && !($0 > 5) || $0 < -6 ? 1 : 0 }),
-            ("halfsin", { float(Shaders.sin(half($0))) }, { Foundation.sin(Float(Float16($0))) }), ("halfpow", { float(pow(abs(half($0)) + 1, 1.5)) }, { Foundation.pow(Swift.abs($0) + 1, 1.5) }),
+            ("halfsin", { x in float(precisely { Shaders.sin(half(x)) }) }, { Foundation.sin(Float(Float16($0))) }), ("halfpow", { float(pow(abs(half($0)) + 1, 1.5)) }, { Foundation.pow(Swift.abs($0) + 1, 1.5) }),
         ]
         let s = Shader.kernel("one") { p in
             let x = p.reads(float.self), y = p.writes(float.self, each: all.count)

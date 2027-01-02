@@ -14,10 +14,16 @@ func floats(_ x: [Float]) -> Argument { .buffer(x.map(\.bitPattern)) }
 func value(_ x: Float) -> Argument { .value([x.bitPattern]) }
 func number(_ x: UInt32) -> Argument { .value([x]) }
 
+extension Trait where Self == ConditionTrait {
+    static var onNewerGPUs: Self { .enabled(if: Machine.isNewer, "this GPU doesn't have that") }
+}
+
 struct Machine {
     let device: any MTLDevice
     var queue: any MTLCommandQueue
     static let shared = Machine()
+    /// Whether the GPU is of the Apple 9 family or newer. Older ones don't have all that the language has: M1, M2, and phones up to the A16.
+    static let isNewer = shared.device.supportsFamily(.apple9)
     init() { device = MTLCreateSystemDefaultDevice()!; queue = device.makeCommandQueue()! }
 
     /// Writes each shader as a text into the folder that `SHADERS` names, for `Tools/compare.sh`. The same one is the same file.

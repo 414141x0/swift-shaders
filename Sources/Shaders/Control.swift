@@ -75,10 +75,12 @@ extension Value where T: HostInteger {
 public func For<T>(_ steps: Steps<T>, _ body: (Value<T>) -> Void) {
     @Local var i = steps.first
     // It is less than the end in there, and nobody else can change it.
-    let end = steps.end.node, isWhole = T.shaderType == .uint && end.isKnown && end.bits.x > 0
+    let end = steps.end.node, isWhole = T.shaderType == .uint
     repeated(while: { i < steps.end }) {
         let now = i
-        if isWhole { Recording.with { $0.limit(now.node.ref, to: UInt32(truncatingIfNeeded: end.bits.x - 1)) } }
+        if isWhole {
+            if !end.isKnown { Recording.with { $0.limit(now.node.ref, below: end.ref) } } else if end.bits.x > 0 { Recording.with { $0.limit(now.node.ref, to: UInt32(truncatingIfNeeded: end.bits.x - 1)) } }
+        }
         body(now)
     } next: { i += steps.step }
 }

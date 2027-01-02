@@ -157,7 +157,7 @@ import Testing
         return t
     }
     /// Where one looks, and on which level. What comes of it has to be what a little to both sides says, and the gradient the same as the change.
-    @Test func places() throws {
+    @Test(.enabled(if: Machine.shared.device.supports32BitFloatFiltering, "this GPU doesn't mix pixels of 32 bits")) func places() throws {
         let t = picture(16, 1), samplers = [Sampler(.linear, .repeat, levels: .linear), Sampler(.linear, .clamp, inPixels: true)]
         for (n, sampler) in samplers.enumerated() {
             let pixel: Float = n == 0 ? 1 / 16 : 1

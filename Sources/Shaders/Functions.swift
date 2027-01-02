@@ -9,6 +9,7 @@ extension ShaderValue {
 
 // MARK: Numbers with a fraction
 
+/// The quick one, as all of these are. It is right to seven digits on newer GPUs, and to four on those before M3 and A17 Pro, or three with 16 bits. Where that isn't enough, write `precisely { sin(x) }`.
 public func sin<V: FractionValue>(_ x: V) -> V { V(.sin, x.node) }
 public func cos<V: FractionValue>(_ x: V) -> V { V(.cos, x.node) }
 public func tan<V: FractionValue>(_ x: V) -> V { V(.tan, x.node) }
