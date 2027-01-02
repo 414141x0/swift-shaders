@@ -73,7 +73,7 @@ func reduced<T: HostNumber>(_ all: Reads<T>, _ join: (Value<T>, Value<T>) -> Val
 - **Shaders**: kernels, corners, pixels, mesh and object shaders, and kernels in the middle of a pass, which see what each pixel has kept on its tile.
 - **Memory**: arrays of numbers and of your structs, whose fields are read by name (`boxes[i].frame`), arrays that are found in memory (`StoredArray`), memory of a thread, a group and a tile, atomics, barriers.
 - **Textures**: lines, flat ones, layers, cubes, volumes, depth, and several samples for each pixel. By level, bias or steps, four pixels at once, comparisons, atomics. As many as you like, chosen on the GPU. Writing to them, and reading what is painted already.
-- **Functions**: Metal's library, with the same names where they are words, and what SIMD groups do together. `note("\(x) at \(i)")` writes a line into the log of the program.
+- **Functions**: Metal's library, with the same names where they are words, `erf`, `log1p` and others that it hasn't, and what SIMD groups do together. `note("\(x) at \(i)")` writes a line into the log of the program.
 - **Functions that the GPU chooses**: `materials[surface.material](surface)`.
 - **Slopes**: `withGradient(at: x) { … }` gives the value of a function and how much it changes, for any formula, and also through `If` and loops. What was written down is gone through once more, so it is one shader, and there is nothing to derive by hand. Slopes have slopes too. And they go through textures, to where a picture is looked at: how much what is seen changes if the place moves. Where you know a better way back, say it: `withGradient(of: log(1 + exp(x)), to: x) { $0 * p }`. And `shader.following([0])` is a whole kernel once more, which also says how much everything that it writes changes if its first array does, through memory, pictures and across threads.
 
@@ -89,7 +89,7 @@ let isDark = scene.isBlocked(Ray(from: hit.place, to: lamp, near: 0.001))
 
 A closure after `nearest(ray)` is asked about everything that isn't solid: leaves with holes, or balls in boxes. So there are no tables of functions, and no order of arguments to keep. It works for what moves too: `Ray(from: eye, along: direction).at(time: 0.5)`.
 
-**`ShaderTensors`**. Numbers with up to as many indices as you like. How many is a part of the type: `Tensor<Float16, 3>`. What nets are made of is in [swift-tensors](https://github.com/414141x0/swift-tensors).
+**`ShaderTensors`**. Numbers with up to as many indices as you like. How many is a part of the type: `Tensor<Float16, 3>`. `SIMDGroupSums` multiplies matrices with the units that the newest GPUs have for that, and with what there is on any other. What nets are made of is in [swift-tensors](https://github.com/414141x0/swift-tensors).
 
 **`ShaderCommands`**. Shaders that decide what is drawn: `draws[i].use(look)`, `.give(arguments)`, `.corners(6)`.
 
@@ -152,7 +152,7 @@ Tools/compare.sh before after
 ## Add it
 
 ```swift
-.package(url: "https://github.com/414141x0/swift-shaders.git", .upToNextMinor(from: "0.2.3"))
+.package(url: "https://github.com/414141x0/swift-shaders.git", .upToNextMinor(from: "0.2.4"))
 ```
 
 and `.product(name: "Shaders", package: "swift-shaders")` and `"ShaderDialect"` to the target. Needs Swift 6.4 and macOS, iOS, tvOS or visionOS 27. To run shaders, take [swift-gpu](https://github.com/414141x0/swift-gpu).

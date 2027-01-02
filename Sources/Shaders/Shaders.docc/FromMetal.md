@@ -62,6 +62,7 @@ Nobody has to say one. `groupRoom(_:count:)` is memory of a group, `tileRoom(_:c
 | --- | --- |
 | Common, integer, relational, math, geometric and matrix functions | The same names, or a word of Swift where the name is none: `extract_bits` is ``bits(_:from:count:)``, `addsat` is ``addSaturated(_:_:)``, `mulhi` is ``multiplyHigh(_:_:)`` |
 | `-fmetal-math-mode=relaxed` | What a shader has if it says nothing: formulas may be put in another order, and ∞ and what isn't a number stay what they are |
+| — | What C has and Metal's language hasn't: ``expm1(_:)``, ``log1p(_:)``, ``logAddExp(_:_:)``, ``erf(_:)``, ``erfc(_:)`` and ``inverseErf(_:)`` |
 | `precise::`, `-fmetal-math-mode=safe` | `precisely { … }` around a part, or `precise: true` for a whole shader |
 | `-fmetal-math-mode=fast` | `assumingFinite { … }` around a part that never sees ∞ and never makes what isn't a number. We have seen no shader that gets quicker by it |
 | `simd_…`, `quad_…` | ``SIMDGroup`` and ``QuadGroup`` |
@@ -94,7 +95,7 @@ let y = withGradient(of: log(1 + exp(x)), to: x) { $0 * p }
 
 ### Performance primitives (chapter 7)
 
-`matmul2d`, `convolution2d` and the reductions are functions of [swift-tensors](https://github.com/414141x0/swift-tensors), written with what is here.
+`matmul2d` is `SIMDGroupSums` in the module `ShaderTensors`: the part of a product that a SIMD group makes at once. From the Apple 10 family on, a GPU has a unit for it in each core, and there it is three to four times as fast for matrices of 16 bits. `cooperative_tensor` is what it holds, which you go through with `forEach` and `update`. Whole products, `convolution2d` and the reductions are functions of [swift-tensors](https://github.com/414141x0/swift-tensors), which goes to those units by itself.
 
 ### What is missing
 

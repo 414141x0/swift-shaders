@@ -81,7 +81,7 @@ public enum AIR {
         m.name("air.version", [m.node([.number(2), .number(9), .number(0)])])
         m.name("air.language_version", [m.node([.text("Metal"), .number(4), .number(0), .number(0)])])
 
-        let written = m.written([body], triple: platform.triple)
+        let written = m.written([body] + lowering.sizes, triple: platform.triple)
         var out: [UInt8] = []
         for x in [0x0B17_C0DE, 0, 20, written.count, 0xFFFF_FFFF] { out.append(x, size: 4) }
         out += written

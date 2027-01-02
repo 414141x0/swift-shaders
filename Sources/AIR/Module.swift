@@ -64,6 +64,7 @@ struct Module {
             case .commands: return m.type(8, [m.opaque("struct._command_buffer_t", 74), 1])
             case .pipeline: return m.type(8, [t.detail == 0 ? m.opaque("struct._render_pipeline_state_t", 75) : m.opaque("struct._compute_pipeline_state_t", 76), 1])
             case .between: return m.type(8, [t.detail == 0 ? m.opaque("struct._interpolant_t", 68) : m.opaque("struct._vertex_value_t", 73), 1])
+            case .sums: return m.pointer(to: m.type(7, [8]), .thread)
             case .hit: preconditionFailure("what a ray has hit has the type that the questions about it ask for")
             case .sampler: return m.type(8, [m.opaque("struct._sampler_t", 69), 2])
             case .matrix: return m.type(12, [64, m.type(t.lane)])
@@ -76,6 +77,12 @@ struct Module {
     mutating func gridHandle() -> Int { type(8, [opaque("struct._mesh_grid_properties_t", 71), 3]) }
     /// The pixels of a tile, which come wrapped in a struct.
     mutating func pixelHandle() -> Int { structure([type(8, [opaque("struct._imageblock_t", 77), 4])], packed: false) }
+    /// A tensor that one thread describes for itself, and what a product of matrices is to do. The functions that take them know them by their names.
+    mutating func tensorHandle() -> Int { type(8, [opaque("struct._tensor_t", 78), 0]) }
+    mutating func productForm() -> Int {
+        let (i, b) = (type(.uint), type(ValueType(.uint8)))
+        return remembered(3 << 40) { $0.type(20, [0, i, i, i, b, b, b, i], name: "struct.mpp::tensor_ops::matmul2d_descriptor") }
+    }
     private mutating func opaque(_ name: String, _ n: UInt64) -> Int { remembered(1 << 40 | n) { $0.type(6, [0], name: name) } }
     mutating func pointer(to t: Int, _ space: Space) -> Int { type(8, [t, space.number]) }
     mutating func array(of t: Int, _ count: Int) -> Int { type(11, [count, t]) }
@@ -115,17 +122,24 @@ struct Module {
     // MARK: Functions and what is outside of them
 
     /// What a function that the GPU brings with it does, so that calls can be moved or left out.
-    enum Effect: Int { case none, reads, samples, writes, threads, changes }
-    private(set) var functions: [(name: String, type: Int, effect: Int, isOurs: Bool)] = [], declared: [UInt64: (Value, Int)] = [:]
+    /// The last one is for what only says how large something is.
+    enum Effect: Int { case none, reads, samples, writes, threads, changes, sizes }
+    private(set) var functions: [(name: String, type: Int, effect: Int, isOurs: Bool, isOutside: Bool)] = [], declared: [UInt64: (Value, Int)] = [:]
     private var globals: [(type: Int, space: Space, start: Value?, isConstant: Bool, alignment: Int, name: String)] = []
 
-    mutating func define(_ name: String, type: Int) -> Value { functions.append((name, type, copies.isEmpty ? 0 : Effect.changes.rawValue + 2, true)); return Value(.function, functions.count - 1) }
-    /// A function of the GPU, with its type. `key` says which one is meant without making its name again.
-    mutating func declared(_ key: UInt64, _ effect: Effect, _ result: Int, _ parameters: [Int], _ name: () -> String) -> (Value, Int) {
+    mutating func define(_ name: String, type: Int) -> Value { functions.append((name, type, copies.isEmpty ? 0 : Effect.sizes.rawValue + 2, true, false)); return Value(.function, functions.count - 1) }
+    /// A function of ours that says how many bytes something needs. The GPU works it out before the program runs, so that the room has a size that is known. Gives it with its type, as the others.
+    mutating func defineSize() -> (Value, Int) {
+        let t = function(type(ValueType(.uint64)), [])
+        functions.append(("size.\(functions.count)", t, Effect.sizes.rawValue + 1, true, false))
+        return (Value(.function, functions.count - 1), t)
+    }
+    /// A function of the GPU, with its type. `key` says which one is meant without making its name again. Those that are `outside` aren't instructions, but come with the system.
+    mutating func declared(_ key: UInt64, _ effect: Effect, _ result: Int, _ parameters: [Int], outside isOutside: Bool = false, _ name: () -> String) -> (Value, Int) {
         if let f = declared[key] { return f }
         // Two instructions may want the same one, and it can only be declared once.
         let name = name(), n: Int
-        if let known = functions.firstIndex(where: { $0.name.utf8.elementsEqual(name.utf8) }) { n = known } else { functions.append((name, function(result, parameters), effect.rawValue + 1, false)); n = functions.count - 1 }
+        if let known = functions.firstIndex(where: { $0.name.utf8.elementsEqual(name.utf8) }) { n = known } else { functions.append((name, function(result, parameters), effect.rawValue + 1, false, isOutside)); n = functions.count - 1 }
         let f = (Value(.function, n), functions[n].type)
         declared[key] = f
         return f
@@ -216,10 +230,11 @@ struct Module {
         // They name types, so they come after them.
         writeAttributes(&s)
         s.record(2, text: triple); s.record(3, text: AIR.layout)
+        if functions.contains(where: { $0.isOutside }) { s.record(5, text: "air.externally_defined") }
         for g in globals {
             s.record(7, [g.type, g.space.number << 2 | 2 | (g.isConstant ? 1 : 0), g.start.map { number($0, 0, 0) + 1 } ?? 0, 3, log2(g.alignment) + 1, 0])
         }
-        for f in functions { s.record(8, [f.type, 0, f.isOurs ? 0 : 1, 0, f.effect, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) }
+        for f in functions { s.record(8, [f.type, 0, f.isOurs ? 0 : 1, f.effect == Effect.sizes.rawValue + 1 ? 3 : 0, f.effect, 0, f.isOutside ? 1 : 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) }
         s.beginBlock(11)
         var last = -1
         for c in constants {
@@ -277,10 +292,10 @@ struct Module {
 
     /// What the functions of the GPU do, one group for each `Effect`, and one for ours.
     private func writeAttributes(_ s: inout BitStream) {
-        // All are nounwind and willreturn. Besides: readnone; argmemonly readonly; the same and convergent; argmemonly; convergent; nothing.
-        let sets: [[Int]] = [[18, 61, 20], [18, 61, 45, 21], [18, 61, 45, 21, 43], [18, 61, 45], [18, 61, 43], [18, 61]]
+        // All are nounwind and willreturn. Besides: readnone; argmemonly readonly; the same and convergent; argmemonly; convergent; nothing; readnone speculatable nofree nosync mustprogress.
+        let sets: [[Int]] = [[18, 61, 20], [18, 61, 45, 21], [18, 61, 45, 21, 43], [18, 61, 45], [18, 61, 43], [18, 61], [18, 61, 20, 53, 62, 63, 70]]
         s.beginBlock(10)
-        for (i, kinds) in sets.enumerated() { s.record(3, [i + 1, 0xFFFF_FFFF] + kinds.flatMap { [0, $0] }) }
+        for (i, kinds) in sets.enumerated() { s.record(3, [i + 1, 0xFFFF_FFFF] + kinds.flatMap { [0, $0] } + (i == Effect.sizes.rawValue ? [3] + "deferred-static-alloca-size".utf8.map { Int($0) } + [0] : [])) }
         for (i, c) in copies.enumerated() { s.record(3, [sets.count + 1 + i, c.parameter + 1, 6, 3, c.type]) }
         s.endBlock()
         s.beginBlock(9)

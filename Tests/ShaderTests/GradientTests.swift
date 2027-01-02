@@ -54,7 +54,7 @@ import Testing
             f("sin", { sin($0) * cos($1) }), f("tan", { tan($0 * 0.25) + tan($1 * 0.2) }), f("arcs", { asin($0 * 0.2) + acos($1 * 0.2) + atan($0) }), f("atan2", { atan2($0, $1 * $1 + 1) }),
             f("sinh", { sinh($0 * 0.5) + cosh($1 * 0.5) }), f("tanh", { tanh($0) * tanh($1) }), f("arches", { asinh($0) + acosh($1 * $1 + 1.5) + atanh($0 * 0.2) }),
             f("turns", { sinpi($0 * 0.25) + cospi($1 * 0.25) + tanpi($0 * 0.05) }), f("exp", { exp($0 * 0.5) + exp2($1 * 0.5) + exp10($0 * 0.1) }), f("log", { log($0 * $0 + 1) + log2($1 * $1 + 1) + log10($0 * $0 + 2) }),
-            f("pow", { pow($0 * $0 + 1, $1 * 0.3) + powr($1 * $1 + 1, 1.5) }), f("square", { a, _ in pow(a, 2) }), f("sqrt", { sqrt($0 * $0 + 1) + rsqrt($1 * $1 + 1) }), f("sincos", { let (s, c) = sincos($0); return s * c * $1 }),
+            f("pow", { pow($0 * $0 + 1, $1 * 0.3) + powr($1 * $1 + 1, 1.5) }), f("square", { a, _ in pow(a, 2) }), f("special", { erf($0 * 0.3) + erfc($1 * 0.2) + inverseErf(tanh($0 * 0.2)) + expm1($1 * 0.1) + log1p($0 * $0) + logAddExp($0, $1) }), f("sqrt", { sqrt($0 * $0 + 1) + rsqrt($1 * $1 + 1) }), f("sincos", { let (s, c) = sincos($0); return s * c * $1 }),
             f("ldexp", { a, b in ldexp(a, 3) * 0.125 + b }), f("fmod", { a, _ in fmod(a * 0.1, 7) }), f("softplus", { a, b in log(1 + exp(-abs(a * a + 1))) + b }),
         ])
     }

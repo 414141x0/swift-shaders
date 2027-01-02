@@ -106,6 +106,15 @@ What not every shader needs has a module of its own: `ShaderRays` for rays and s
 - ``Give``
 - ``Leave``
 
+### Functions that C has
+
+- ``expm1(_:)``
+- ``log1p(_:)``
+- ``logAddExp(_:_:)``
+- ``erf(_:)``
+- ``erfc(_:)``
+- ``inverseErf(_:)``
+
 ### Slopes
 
 - ``withGradient(at:_:)``

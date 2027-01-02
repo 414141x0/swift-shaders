@@ -68,6 +68,12 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
     case interpolate
     // Meshes. Says `b` of corner or triangle `a`; `x` is a `MeshPart`, `y` which of its values. The other one is a pointer to what is handed on.
     case setMesh, payload
+    // Sums that a SIMD group makes of products of matrices. `x` and `y` of `sums` say their `SumForm`, and `a` of the others is one of those.
+    case sums
+    /// Adds a product. The operands are where the left matrix is and how many numbers are from one row to the next, the same of the right one, and how many numbers of each there are to multiply.
+    case addProduct
+    /// How many of them a thread has, where number `b` of those is, and its row, its column and whether there is one at all.
+    case sumCount, sumAt, placeOfSum
     // Threads.
     case barrier, discard
     /// Writes a line for the host: `Program.texts[c]`, with the operands where it says so. A single fraction goes as the bits of one with 64, in two numbers, since GPUs don't have those.
@@ -81,9 +87,9 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
 
     /// Whether it does something besides making a value.
     @inlinable public var hasEffect: Bool {
-        switch self { case .store, .atomic, .writeTexture, .textureAtomic, .textureFence, .search, .step, .answer, .command, .invoke, .note, .writeTarget, .setMesh, .copyTile, .barrier, .fence, .discard, .block, .jump, .branch, .choose, .leave: true; default: false }
+        switch self { case .store, .atomic, .writeTexture, .textureAtomic, .textureFence, .search, .step, .answer, .command, .invoke, .note, .writeTarget, .setMesh, .copyTile, .addProduct, .barrier, .fence, .discard, .block, .jump, .branch, .choose, .leave: true; default: false }
     }
-    @inlinable public var takesMany: Bool { switch self { case .phi, .leave, .sample, .readTexture, .writeTexture, .textureAtomic, .trace, .search, .command, .invoke, .note: true; default: false } }
+    @inlinable public var takesMany: Bool { switch self { case .phi, .leave, .sample, .readTexture, .writeTexture, .textureAtomic, .trace, .search, .command, .invoke, .note, .addProduct: true; default: false } }
 }
 
 public enum Function: UInt8, BitwiseCopyable, Sendable {
@@ -159,6 +165,28 @@ public enum Reach: Int32, BitwiseCopyable, Sendable { case thread, group, device
 public enum TextureFact: Int32, BitwiseCopyable, Sendable { case width, height, depth, layers, levels, samples, isMissing, level, levelUnclamped }
 /// Where in a pixel a value is wanted.
 public enum Spot: Int32, BitwiseCopyable, Sendable { case center, centroid, offset, sample }
+
+/// The part of a product of matrices that a SIMD group makes, and how the matrices lie in memory.
+public struct SumForm: Equatable, BitwiseCopyable, Sendable {
+    /// What belongs to one of the matrices: the type of its numbers, and whether its rows are columns in memory.
+    public struct Side: Equatable, BitwiseCopyable, Sendable {
+        public var scalar: Scalar, isTurned: Bool
+        @inlinable public init(_ scalar: Scalar, isTurned: Bool = false) { self.scalar = scalar; self.isTurned = isTurned }
+    }
+    /// Multiples of eight, and one of them of sixteen.
+    public var rows: Int, columns: Int
+    public var left: Side, right: Side
+    @inlinable public init(rows: Int, columns: Int, left: Side, right: Side) { self.rows = rows; self.columns = columns; self.left = left; self.right = right }
+    /// As `x` and `y` of an instruction.
+    @inlinable public var bits: (Int32, Int32) {
+        func bits(_ s: Side) -> Int32 { Int32(s.scalar.rawValue) | (s.isTurned ? 1 << 8 : 0) }
+        return (Int32(rows | columns << 8), bits(left) | bits(right) << 16)
+    }
+    @inlinable public init(_ i: Instruction) {
+        func side(_ b: Int32) -> Side { Side(Scalar(rawValue: UInt8(truncatingIfNeeded: b)) ?? .float, isTurned: b >> 8 & 1 != 0) }
+        self.init(rows: Int(i.x & 0xFF), columns: Int(i.x >> 8 & 0xFF), left: side(i.y), right: side(i.y >> 16))
+    }
+}
 
 /// How a ray is followed.
 public struct RayRules: Equatable, BitwiseCopyable, Sendable {

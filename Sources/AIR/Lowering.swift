@@ -9,6 +9,8 @@ struct Lowering {
     /// Whether textures and samplers are parameters of their own, as simulators want it, instead of numbers among the arguments.
     let isBound: Bool
     var body = Body(), values: [Value] = [], results = 0
+    /// The functions beside this one, which say how large something is.
+    var sizes: [Body] = []
     /// The number that each label's block has.
     var blocks: [Int] = []
     /// What an earlier shader kept of the pixel, one value after the other.
@@ -23,6 +25,8 @@ struct Lowering {
     var answers: [Int: Value] = [:]
     /// The second one of two pixels that an instruction reads.
     var others: [Int: Value] = [:]
+    /// Room for the sums of products, and for what describes the matrices of each, by the number of the instruction.
+    var sums: [Int: Sums] = [:], sides: [Int: (left: Value, right: Value)] = [:]
     /// How freely numbers with a fraction may be computed here: in any order, and with fused and approximate operations, but what isn't a number stays so.
     var flags = 0, isPrecise = false
 
@@ -48,6 +52,7 @@ struct Lowering {
         // What has to be there wherever the GPU goes comes first.
         if signature.parameters.contains(.kept) { kept = (program.tile?.types ?? []).indices.map { field(signature.value(.kept), $0) } }
         prepareRays(&m)
+        prepareSums(&m)
         let loops = program.loopsToHold, ends = loops.filter { $0.isAround }.map { $0.end }
         var phis: [(record: Int, instruction: Int)] = [], held = loops.map { $0.begin }
         for i in 0..<n {
@@ -182,6 +187,7 @@ struct Lowering {
             }
         case .handle: return handle(i, &m)
         case .payload: return cast(11, signature.value(.payload), m.type(t))
+        case .sums, .addProduct, .sumCount, .sumAt, .placeOfSum: return sum(i, number, &m)
         case .setMesh: return setMesh(i, &m)
         case .fixedSampler: return m.sampler(UInt64(UInt32(bitPattern: i.x)) | UInt64(UInt32(bitPattern: i.y)) << 32, UInt64(program.constants[i.a.index].uint))
         case .sample: return sample(i, number, &m)

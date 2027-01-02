@@ -81,6 +81,8 @@ public struct ValueType: Equatable, BitwiseCopyable, Sendable {
         case commands, pipeline
         /// What the corners gave, before it is known where in the pixel it is wanted.
         case between
+        /// Sums that a SIMD group holds: see `SumForm`.
+        case sums
     }
     public var form: Form, scalar: Scalar, lanes: UInt8
     /// The space of a pointer, the shape of a texture with 32 times its access, or what else there is to say.

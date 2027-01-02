@@ -25,7 +25,7 @@ public struct TensorOf<Access: TensorAccess, T: HostNumber, let rank: Int>: Shad
     /// How many there are of each index, and how far one is from the next in memory.
     public let shape: [uint], strides: [uint]
     /// How many there are of each index at least, where that was made sure of.
-    private let least: [Int]
+    let least: [Int]
 
     init(memory m: Memory, shape: [uint], strides: [uint], least: [Int] = []) { memory = m; self.shape = shape; self.strides = strides; self.least = least }
     /// The memory, `rank` numbers for the shape, and the distances of all indices but the last, which is 1.
@@ -64,7 +64,7 @@ public struct TensorOf<Access: TensorAccess, T: HostNumber, let rank: Int>: Shad
         return i.indices.dropFirst().reduce(i[0] * strides[0]) { $0 + i[$1] * strides[$1] }
     }
     /// An index from which on there are `n` more, where there are at least as many.
-    fileprivate func upTo(_ i: uint, _ d: Int, _ n: Int) -> uint { Int(i.largest) <= least[d] - n ? i : min(i, shape[d] - uint(n)) }
+    func upTo(_ i: uint, _ d: Int, _ n: Int) -> uint { Int(i.largest) <= least[d] - n ? i : min(i, shape[d] - uint(n)) }
     /// Where `n` numbers of a row are, if it was made sure of that there are as many: see ``ifAtLeast(_:_:)``.
     fileprivate func placeThere(_ i: [uint], _ n: Int) -> uint? {
         guard i.count == rank, least.count == rank, least[rank - 1] >= n else { return nil }

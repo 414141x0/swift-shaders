@@ -32,6 +32,39 @@ private let samples: [Float] = (0..<64).map { Float($0) * 0.37 - 9.3 } + [0, 1, 
             #expect(abs(got - want) <= max(2e-3, abs(want) * (f.0.hasPrefix("half") || f.0 == "tan" ? 3e-3 : 2e-4)), "\(f.0)(\(x)) = \(got), not \(want)")
         } }
     }
+    /// Those that are made of steps are right to a few steps of the last digit, also where one that is written as it stands would have none left.
+    @Test func specialFunctions() throws {
+        let all: [(String, @Sendable (float) -> float, @Sendable (Double) -> Double, ClosedRange<Double>)] = [
+            ("expm1", { expm1($0) }, { Foundation.expm1($0) }, -20...80), ("log1p", { log1p($0) }, { Foundation.log1p($0) }, -0.99...1e6), ("erf", { erf($0) }, { Foundation.erf($0) }, -10...10), ("erfc", { erfc($0) }, { Foundation.erfc($0) }, -9...9),
+            ("inverseErf", { inverseErf($0) }, { y in
+                // Newton's way, from the tail where that is the exact one.
+                var x = Foundation.sqrt(-Foundation.log1p(-y * y)) * 0.9 * (y < 0 ? -1 : 1)
+                for _ in 0..<60 { let d = (abs(y) > 0.5 ? (y < 0 ? -1 : 1) * (Foundation.erfc(abs(x)) - (1 - abs(y))) : y - Foundation.erf(x)) / (2 / Double.pi.squareRoot() * Foundation.exp(-x * x)); x += d / max(1 - x * d, 0.5) }
+                return x
+            }, -0.9999999...0.9999999), ("logAddExp", { logAddExp($0, 1) }, { Foundation.log(Foundation.exp($0) + Foundation.exp(1)) }, -80...80),
+        ]
+        let small = (0..<40).flatMap { i in [-1, 1].map { $0 * Float(Foundation.pow(10, -Double(i) / 8)) } }, numbers = small + (0..<400).map { Float($0) * 0.05 - 10 } + [0, 15.5, 60, 1234, 1e6, -0.98]
+        let s = Shader.kernel("special") { p in
+            let x = p.reads(float.self), y = p.writes(float.self, each: all.count + 4)
+            for (i, f) in all.enumerated() { y[p.own, uint(i)] = f.1(x[p.index]) }
+            y[p.own, uint(all.count)] = float(erf(half(x[p.index])))
+            y[p.own, uint(all.count + 1)] = erf(float2(1, x[p.index])).y
+            y[p.own, uint(all.count + 2)] = inverseErf(select(p.index == 0, 1, select(p.index == 1, -1, 2)))
+            y[p.own, uint(all.count + 3)] = logAddExp(-float.infinity, select(p.index == 0, -float.infinity, 3))
+        }
+        let n = all.count + 4, out = try Machine.shared.run(s, threads: numbers.count, [floats(numbers), floats([Float](repeating: 0, count: numbers.count * n))])[1].floats
+        for (i, f) in all.enumerated() {
+            var worst = 0.0, at = Float(0)
+            for (j, x) in numbers.enumerated() where f.3.contains(Double(x)) {
+                let want = f.2(Double(x)), off = abs(Double(out[j * n + i]) - want) / Double(Float(want).ulp)
+                if !(off <= worst) { worst = off; at = x }
+            }
+            #expect(worst <= (f.0 == "logAddExp" ? 8 : 4.5), "\(f.0)(\(at)) is off by \(worst)")
+        }
+        for (j, x) in numbers.enumerated() where abs(x) < 100 { #expect(abs(out[j * n + all.count] - Foundation.erf(x)) < 2e-3); #expect(out[j * n + all.count + 1] == out[j * n + 2]) }
+        #expect(out[all.count + 2] == .infinity && out[n + all.count + 2] == -.infinity && out[2 * n + all.count + 2].isNaN)
+        #expect(out[all.count + 3] == -.infinity && out[n + all.count + 3] == 3)
+    }
     @Test func functionsOfTwo() throws {
         let all: [(String, @Sendable (float, float) -> float, @Sendable (Float, Float) -> Float)] = [
             ("+", { $0 + $1 }, { $0 + $1 }), ("-", { $0 - $1 }, { $0 - $1 }), ("*", { $0 * $1 }, { $0 * $1 }), ("/", { $0 / ($1 + 20) }, { $0 / ($1 + 20) }), ("min", { min($0, $1) }, { Swift.min($0, $1) }), ("max", { max($0, $1) }, { Swift.max($0, $1) }),

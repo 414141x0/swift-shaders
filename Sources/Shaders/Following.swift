@@ -55,9 +55,12 @@ private struct Following {
                 if let first = fields.first(where: { $0.field == Int(i.x) }) { towards[n] = first.pointer } else { fields.append((n, Int(i.x))) }
             } else if i.op == .load, i.a.isInstruction, case let place = p.instructions[i.a.index], place.op == .address, place.a.isInstruction, p.instructions[place.a.index].op == .arguments {
                 if let f = p.fields.firstIndex(where: { $0.offset == Int(place.y) && $0.stride > 0 }) { fields.append((n, f)) }
-            } else if [.address, .reinterpret, .select, .phi].contains(i.op) { anyOperand(i) { if $0.isInstruction, p.instructions[$0.index].type.leads { towards[root($0)] = root(Ref(instruction: n)) }; return false } }
+            } else if [.address, .reinterpret, .select, .phi, .sumAt].contains(i.op) { anyOperand(i) { if $0.isInstruction, p.instructions[$0.index].type.leads { towards[root($0)] = root(Ref(instruction: n)) }; return false } }
         }
-        for i in p.instructions { if let (place, type) = memory(i), place.isInstruction, type.scalar.isFloat { hasFractions[root(place)] = true } }
+        for i in p.instructions {
+            if let (place, type) = memory(i), place.isInstruction, type.scalar.isFloat { hasFractions[root(place)] = true }
+            if i.op == .addProduct { for k in [0, 2] { hasFractions[root(p.operands[Int(i.x) + k])] = true } }
+        }
         for (n, f) in fields where followed.contains(f) && hasFractions[root(Ref(instruction: n))] { changes[root(Ref(instruction: n))] = true }
 
         var isSure = false
@@ -66,6 +69,7 @@ private struct Following {
             isSure = true
             for (n, i) in p.instructions.enumerated() {
                 if let r = kept(i), does(r), case let all = root(memory(i)!.place), !changes[all] { changes[all] = true; isSure = false }
+                if i.op == .addProduct, does(old.operands[Int(i.x)]) || does(old.operands[Int(i.x) + 2]), case let all = root(i.a), !changes[all] { changes[all] = true; isSure = false }
                 if i.type.leads || i.type.form == .nothing { continue }
                 if !changes[n], isMadeOfChanges(i) { changes[n] = true; isSure = false }
                 if !areBits[n], isMadeOfBits(i) { areBits[n] = true; isSure = false }
@@ -186,8 +190,8 @@ private struct Following {
             guard does(Ref(instruction: n)) else { return nil }
             switch i.op {
             case .handle: if let t = textures.first(where: { $0.field == Int(i.x) }) { var i = i; i.x = Int32(t.beside); return again(i, nil) }; lost("textures of this kind")
-            case .room, .groupRoom: return again(i, nil)
-            case .address, .reinterpret: return again(i, change(of: i.a))
+            case .room, .groupRoom, .sums: return again(i, nil)
+            case .address, .reinterpret, .sumAt: return again(i, change(of: i.a))
             case .select: return again(i, change(of: i.a), change(of: i.b))
             case .load: if let k = fields.firstIndex(where: { $0.pointer == n }), let p = pointers[k] { return p }; lost("an array that the shader finds in memory")
             default: lost("memory of this kind (\(i.op.rawValue))")
@@ -219,6 +223,12 @@ private struct Following {
             func now(_ r: Ref) -> Node { r == .none ? .none : Recording.node(of: resolved(r)) }
             let all = old.operands[Int(i.x)..<Int(i.x + i.y)]
             Recording.add(.writeTexture, .nothing, beside, now(i.b), now(i.c), many: all.dropLast().map(now) + [full(all.last!)])
+            return nil
+        case .addProduct:
+            guard does(i.a), let sums = change(of: i.a) else { return nil }
+            // Each side changes by itself, and the other one is what it is.
+            let all = old.operands[Int(i.x)..<Int(i.x + i.y)].map { Recording.node(of: resolved($0)) }
+            for side in [0, 2] { if let c = change(of: old.operands[Int(i.x) + side]) { var all = all; all[side] = c; Recording.add(.addProduct, .nothing, sums, many: all) } }
             return nil
         case .call where i.function.isOfMany: return together(n, i, full)
         case .call where i.function == .sincos:
@@ -267,5 +277,5 @@ private struct Following {
 }
 extension ValueType {
     /// Whether it leads to something that may change: memory, or a texture.
-    fileprivate var leads: Bool { form == .pointer || form == .texture }
+    fileprivate var leads: Bool { form == .pointer || form == .texture || form == .sums }
 }
