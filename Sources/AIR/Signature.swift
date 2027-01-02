@@ -27,7 +27,7 @@ struct Signature {
     init(_ p: Program, isBound: Bool) {
         var all: [Parameter] = []
         for (n, i) in p.inputs.enumerated() { if case .ofTile = i.0 { if !all.contains(.kept) { all.append(.kept) } } else { all.append(.input(n)) } }
-        if !p.fields.isEmpty {
+        if !p.fields.isEmpty, p.stage != .meeting {
             all.append(.arguments)
             if isBound { for (n, f) in p.fields.enumerated() where f.isBound { all.append(.bound(field: n)) } }
         }
@@ -55,7 +55,12 @@ struct Signature {
     func type(of p: Program, isBound: Bool, _ m: inout Module) -> Int {
         let given = parameters.enumerated().map { place, parameter -> Int in
             switch parameter {
-            case .input(let n): return m.type(p.inputs[n].1)
+            case .input(let n):
+                switch p.inputs[n].0 {
+                case .ofRay(.load): return m.pointer(to: m.structure([m.array(of: m.type(ValueType(.uint32, 4)), (p.meeting?.byteCount ?? 16) / 16)], packed: false), .ray)
+                case .ofRay(.toObject), .ofRay(.toWorld): return m.copied(m.array(of: m.type(ValueType(.float, 3)), 4), parameter: place)
+                default: return m.type(p.inputs[n].1)
+                }
             case .kept: return m.structure((p.tile?.types ?? []).map { m.type($0) }, packed: false)
             case .arguments:
                 let fields = p.fields.map { f in

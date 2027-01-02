@@ -141,6 +141,18 @@ private let sameRay = "ray r; { float2 at = float2(i % 64, i / 64) / 32 - 0.98; 
         #expect(many == [true, true, true, false])
     }
 
+    /// A shape that is taken out of a scene is where it was built.
+    @Test func shapesOfScenes() throws {
+        let shapes = try [space.shape([space.triangles(80)]), space.shape([space.triangles(60, seed: 5)])]
+        let scene = try space.scene(shapes, [(0, [-0.8, 0, 0], 0.3, 1), (1, [0.9, 0.2, 1], -0.5, 2)])
+        let s = Shader.kernel("inside") { p in
+            let scene = p.next(RayScene.self), all = [p.next(RayShape.self), p.next(RayShape.self)], out = p.writes(uint.self, each: 4), r = ray(p)
+            for k in 0..<2 { for (n, x) in [scene.shape(uint(k * 5)), all[k]].enumerated() { out[p.own, uint(k * 2 + n)] = uint(bitsOf: x.nearest(r).distance) } }
+        }
+        let found = try space.m.run(s, threads: 4096, [.handle(scene.gpuResourceID, [scene] + shapes)] + shapes.map { .handle($0.gpuResourceID, [$0]) } + [.buffer([UInt32](repeating: 0, count: 4 * 4096))])[0].floats
+        for k in 0..<2 { let (a, b) = ((0..<4096).map { found[$0 * 4 + 2 * k] }, (0..<4096).map { found[$0 * 4 + 2 * k + 1] }); #expect(a == b); #expect(Set(a).count > 100) }
+    }
+
     /// Balls in boxes, and leaves with holes: what isn't as it looks is asked about.
     @Test func candidates() throws {
         let boxes = MTLAccelerationStructureBoundingBoxGeometryDescriptor(), balls: [SIMD4<Float>] = (0..<20).map { i in let x = Float(i % 5) * 0.5 - 1, y = Float(i / 5) * 0.5 - 0.8, z = Float(i % 3) * 0.4; return SIMD4(x, y, z, 0.2 + Float(i) * 0.005) }
@@ -191,8 +203,8 @@ private let sameRay = "ray r; { float2 at = float2(i % 64, i / 64) / 32 - 0.98; 
         let inner = try space.scene(shapes, [(0, [-0.5, 0, 0], 0.3, 3), (1, [0.6, 0.2, 1], -0.5, 3)])
         let scene = try space.scene([inner, shapes[1]], [(0, [-0.4, 0, 0], 0.2, 1), (1, [0.5, 0.3, 0.5], 0.4, 3), (0, [0.3, -0.8, 1], -0.3, 3)])
         let s = Shader.kernel("deep") { p in
-            let scene = p.next(RaySceneOfScenes<3>.self).made(of: .triangles), out = p.writes(uint.self, each: 16), r = ray(p), hit = scene.nearest(r)
-            func facts(_ hit: RayHit<Nested<3>>) -> [uint] {
+            let scene = p.next(RaySceneOfScenes<2>.self).made(of: .triangles), out = p.writes(uint.self, each: 16), r = ray(p), hit = scene.nearest(r)
+            func facts(_ hit: RayHit<Nested<2>>) -> [uint] {
                 let second = hit.depth() > 1
                 return [uint(hit.isHit), uint(bitsOf: hit.distance), hit.primitive, hit.depth(), hit.instance(at: 0), hit.label(at: 0), select(second, hit.instance(at: 1), 9), select(second, hit.label(at: 1), 9)]
             }
@@ -258,5 +270,192 @@ private let sameRay = "ray r; { float2 at = float2(i % 64, i / 64) / 32 - 0.98; 
         }
         let out = try space.m.run(t, threads: 64, [.buffer([UInt32](repeating: 0, count: 128)), .handle(other.gpuResourceID, [other])])[0]
         #expect((0..<64).allSatisfy { out[$0 * 2] == 1 }); #expect((0..<64).count { out[$0 * 2 + 1] == 1 } < 10)
+    }
+
+    /// Balls, leaves and wires that move, in scenes that move: at each moment a ray that asks sees what it would see if everything stood still there.
+    @Test func candidatesThatMove() throws {
+        let times: [Float] = [0, 0.25, 0.5, 1]
+        @Sendable func between(_ a: Float, _ b: Float, _ t: Float) -> Float { a + (b - a) * t }
+        // What is where at a time. Everything goes straight, so the GPU has nothing to guess.
+        func balls(_ t: Float) -> [SIMD4<Float>] {
+            (0..<20).map { i -> SIMD4<Float> in
+                let x = Float(i % 5) * 0.5 - 1, y = Float(i / 5) * 0.5 - 0.8, z = Float(i % 3) * 0.4, w = Float(i % 4) * 0.03
+                return SIMD4(x + between(-0.3, 0.3, t), y, z + t * 0.2, 0.15 + w)
+            }
+        }
+        func boxes(_ t: Float) -> [MTLAxisAlignedBoundingBox] { balls(t).map { b in MTLAxisAlignedBoundingBox(min: MTLPackedFloat3Make(b.x - b.w, b.y - b.w, b.z - b.w), max: MTLPackedFloat3Make(b.x + b.w, b.y + b.w, b.z + b.w)) } }
+        func corners(_ t: Float) -> [SIMD3<Float>] {
+            (0..<60).flatMap { i -> [SIMD3<Float>] in
+                let x = Float(i * 37 % 60) / 30 - 1, y = Float(i * 23 % 60) / 30 - 1, z = Float(i * 11 % 60) / 60 - 0.5, s = 0.25 + Float(i % 3) * 0.1
+                let c = SIMD3<Float>(x, y + between(0, 0.5, t), z)
+                let side: Float = i % 2 == 0 ? s : -s
+                return [c + SIMD3<Float>(-side, -s, 0), c + SIMD3<Float>(side, -s, 0.1), c + SIMD3<Float>(between(-0.1, 0.1, t), s, 0)]
+            }
+        }
+        func wire(_ t: Float) -> [SIMD3<Float>] {
+            (0..<24).map { n -> SIMD3<Float> in
+                let i = Float(n / 4), k = Float(n % 4), y = i * 0.35 - 0.9 + k * k * 0.05
+                return SIMD3<Float>(k * 0.7 - 1, y + t * 0.2, -0.6)
+            }
+        }
+        func key<T>(_ x: [T]) -> MTLMotionKeyframeData { let d = MTLMotionKeyframeData(); d.buffer = space.buffer(x); return d }
+        let notes = space.buffer((0..<60).map { Note(color: SIMD4(Float($0), 1, 2, 3), name: UInt32($0) * 7 + 1) })
+        func finish(_ d: MTLAccelerationStructureGeometryDescriptor, _ kind: Int) -> MTLAccelerationStructureGeometryDescriptor {
+            d.opaque = false; d.allowDuplicateIntersectionFunctionInvocation = false; d.intersectionFunctionTableOffset = kind
+            // Metal asks curves that move how many triangles they have if they bring something along.
+            if kind < 2 { d.primitiveDataBuffer = notes; d.primitiveDataStride = MemoryLayout<Note>.stride; d.primitiveDataElementSize = MemoryLayout<Note>.stride }
+            return d
+        }
+        func describe(_ c: MTLAccelerationStructureCurveGeometryDescriptor) {
+            c.controlPointStride = 16; c.controlPointCount = 24; c.radiusStride = 4; c.indexBuffer = space.buffer((0..<6).map { UInt32($0 * 4) }); c.indexType = .uint32
+            c.segmentCount = 6; c.segmentControlPointCount = 4; c.curveType = .round; c.curveBasis = .bezier; c.curveEndCaps = .disk
+        }
+        let thick = [Float](repeating: 0.05, count: 24)
+        func still(_ t: Float) throws -> [any MTLAccelerationStructure] {
+            let b = MTLAccelerationStructureBoundingBoxGeometryDescriptor(), l = MTLAccelerationStructureTriangleGeometryDescriptor(), c = MTLAccelerationStructureCurveGeometryDescriptor()
+            b.boundingBoxBuffer = space.buffer(boxes(t)); b.boundingBoxCount = 20; b.boundingBoxStride = MemoryLayout<MTLAxisAlignedBoundingBox>.stride
+            l.vertexBuffer = space.buffer(corners(t)); l.vertexStride = 16; l.triangleCount = 60
+            describe(c); c.controlPointBuffer = space.buffer(wire(t)); c.radiusBuffer = space.buffer(thick)
+            return try [space.shape([finish(b, 1)]), space.shape([finish(l, 0)]), space.shape([finish(c, 2)])]
+        }
+        let b = MTLAccelerationStructureMotionBoundingBoxGeometryDescriptor(), l = MTLAccelerationStructureMotionTriangleGeometryDescriptor(), c = MTLAccelerationStructureMotionCurveGeometryDescriptor()
+        b.boundingBoxBuffers = [key(boxes(0)), key(boxes(1))]; b.boundingBoxCount = 20; b.boundingBoxStride = MemoryLayout<MTLAxisAlignedBoundingBox>.stride
+        l.vertexBuffers = [key(corners(0)), key(corners(1))]; l.vertexStride = 16; l.triangleCount = 60
+        c.controlPointStride = 16; c.controlPointCount = 24; c.radiusStride = 4; c.indexBuffer = space.buffer((0..<6).map { UInt32($0 * 4) }); c.indexType = .uint32
+        c.segmentCount = 6; c.segmentControlPointCount = 4; c.curveType = .round; c.curveBasis = .bezier; c.curveEndCaps = .disk
+        c.controlPointBuffers = [key(wire(0)), key(wire(1))]; c.radiusBuffers = [key(thick), key(thick)]
+        let shapes = try [space.shape([finish(b, 1)]) { $0.motionKeyframeCount = 2 }, space.shape([finish(l, 0)]) { $0.motionKeyframeCount = 2 }, space.shape([finish(c, 2)]) { $0.motionKeyframeCount = 2 }]
+
+        // The second instance goes to the right besides.
+        func moves(_ t: Float) -> [(shape: Int, move: SIMD3<Float>, turn: Float, mask: UInt32)] { [(0, [0.1, 0, 0], 0.2, 1), (1, [between(-0.2, 0.4, t), 0, 0.3], 0.1, 1), (2, [0, 0.1, 0], 0, 3)] }
+        func matrix(_ x: (shape: Int, move: SIMD3<Float>, turn: Float, mask: UInt32)) -> MTLPackedFloat4x3 {
+            let s = x.turn.sine
+            return MTLPackedFloat4x3(columns: (MTLPackedFloat3Make(s.1, s.0, 0), MTLPackedFloat3Make(-s.0, s.1, 0), MTLPackedFloat3Make(0, 0, 1.5), MTLPackedFloat3Make(x.move.x, x.move.y, x.move.z)))
+        }
+        let d = MTLInstanceAccelerationStructureDescriptor(), from = moves(0), to = moves(1)
+        d.instancedAccelerationStructures = shapes; d.instanceCount = 3; d.instanceDescriptorType = .motion; d.instanceDescriptorStride = MemoryLayout<MTLAccelerationStructureMotionInstanceDescriptor>.stride
+        d.instanceDescriptorBuffer = space.buffer((0..<3).map { i in
+            var x = MTLAccelerationStructureMotionInstanceDescriptor()
+            x.mask = from[i].mask; x.accelerationStructureIndex = UInt32(from[i].shape); x.userID = UInt32(i) * 100 + 5
+            x.motionTransformsStartIndex = UInt32(i * 2); x.motionTransformsCount = 2; x.motionStartTime = 0; x.motionEndTime = 1; x.motionStartBorderMode = .clamp; x.motionEndBorderMode = .clamp
+            return x
+        })
+        d.motionTransformBuffer = space.buffer((0..<3).flatMap { [matrix(from[$0]), matrix(to[$0])] }); d.motionTransformCount = 6
+        let scene = try space.build(d, using: shapes)
+
+        let words = 19
+        /// What a ray finds. Everything that a program can want to take into what it asks is in there: arrays, a texture, numbers, variables and what it knows of the candidate.
+        @Sendable func look(_ s: RayScene, _ r: Ray, _ t: float, _ balls: [Reads<SIMD4<Float>>], _ holes: Texture<Float16>, _ out: Writes<UInt32>, _ p: KernelInputs) {
+            let scene = s.made(of: [.triangles, .boxes, .curves])
+            func ball(_ c: RayCandidate<ManyShapes>) -> float4 { mix(balls[0][c.primitive], balls[1][c.primitive], t) }
+            func asked(_ c: RayCandidate<ManyShapes>) {
+                If(c.isBox) {
+                    let ball = ball(c), o = c.origin - ball.xyz, d = c.direction, a = dot(d, d), h = dot(o, d), root = h * h - a * (dot(o, o) - ball.w * ball.w)
+                    If(root >= 0) { c.accept(at: (-h - sqrt(root)) / a) }
+                } else: {
+                    If(c.isCurve) { If(c.alongCurve > 0.2) { c.accept() } } else: {
+                        let n = c.nearness
+                        If(holes.read(uint2(n.xy * 8)).r > 0.5 && c.data(of: Note.self).name % 3 != 0) { c.accept() }
+                    }
+                }
+            }
+            let hit = scene.nearest(r, asking: asked), place = hit.toWorld * float4(hit.toShape * float4(hit.place, 1), 1)
+            var all: [uint] = [uint(hit.isHit), uint(hit.isTriangle) + uint(hit.isBox) * 2 + uint(hit.isCurve) * 3, uint(bitsOf: hit.distance), hit.primitive, hit.geometry, hit.instance, hit.label, uint(bitsOf: place.x)]
+            all.append(select(hit.isCurve, uint(bitsOf: hit.alongCurve), 0))
+            // All of them, whatever they are. Nothing is taken, so the order doesn't matter.
+            @Local var count: uint = 0
+            @Local var sum: uint = 0
+            @Local var front: bool = false
+            @Local var far: half = 0
+            let none = scene.isBlocked(r.ignoring(.boxes)) { c in
+                count += 1
+                sum += c.primitive * 3 + c.geometry * 1000 + c.instance * 10_000 + c.label
+                If(c.isTriangle) { front = front || c.isFront; let at = c.toWorld * float4(c.origin, 1); If(length(at - r.origin) < 1e-3) { far = max(far, half(c.distance)) } }
+            }
+            all += [count, sum, uint(front), uint(none), uint(bitsOf: float(far))]
+            // It is over with the first one that is good enough.
+            let any = scene.isBlocked(r) { c in If(c.isTriangle && c.distance < 5) { c.accept(); c.stop() } }
+            // And so it is if somebody leaves the loop.
+            @Local var left: uint = 7
+            let gone = scene.nearest(r) { c in If(c.isTriangle) { left = 9; Break() } }
+            // After `stop` nobody is asked any more, even if nothing was taken.
+            @Local var asked: uint = 0
+            _ = scene.nearest(r) { c in asked += 1; c.stop() }
+            // What is asked may have loops and choices of its own.
+            @Local var digits: uint = 0
+            _ = scene.nearest(r.ignoring(.boxes)) { c in
+                @Local var x = c.primitive + 1
+                While(x > 0) { If(x % 10 == 1) { digits += 1 } else: { If(x % 10 == 2) { digits += 20 } else: { If(x % 10 == 3) { digits += 300 } else: { digits += 4000 } } }; x /= 10 }
+            }
+            all += [uint(any), left, uint(gone.isHit), asked, digits]
+            for (k, x) in all.enumerated() { out[p.own, uint(k)] = If(k == 0 || k > 8 ? true : hit.isHit) { x } else: { 0 } }
+        }
+        let moving = Shader.kernel("moving") { p in
+            let scene = p.next(RayScene.self), t = p.value(float.self), balls = [p.reads(float4.self), p.reads(float4.self)], holes = p.texture(), out = p.writes(uint.self, each: words)
+            look(scene, ray(p).at(time: t), t, balls, holes, out, p)
+        }
+        let standing = Shader.kernel("standing") { p in
+            let scene = p.next(RayScene.self), t = p.value(float.self), balls = [p.reads(float4.self), p.reads(float4.self)], holes = p.texture(), out = p.writes(uint.self, each: words)
+            look(scene, ray(p), t, balls, holes, out, p)
+        }
+        let holes = space.m.texture(.r8Unorm, 8, 8, .shaderRead, (0..<64).map { UInt8($0 * 29 % 256) }), flat = { (b: [SIMD4<Float>]) in floats(b.flatMap { [$0.x, $0.y, $0.z, $0.w] }) }
+        for t in times {
+            let now = try still(t), here = try space.scene(now, moves(t))
+            func run(_ s: Shader, _ x: any MTLAccelerationStructure, _ others: [any MTLAccelerationStructure]) throws -> [UInt32] {
+                try space.m.run(s, threads: 4096, [.handle(x.gpuResourceID, [x] + others), value(t), flat(balls(0)), flat(balls(1)), .texture(holes), .buffer([UInt32](repeating: 0, count: words * 4096))])[2]
+            }
+            let a = try run(moving, scene, shapes), b = try run(standing, here, now)
+            var wrong = [Int](repeating: 0, count: words)
+            for i in a.indices {
+                let x = Float(bitPattern: a[i]), y = Float(bitPattern: b[i])
+                if a[i] != b[i] && (a[i] < 1 << 23 || b[i] < 1 << 23 || !(Swift.abs(x - y) <= 1e-3 * Swift.max(1, Swift.abs(y)))) { wrong[i % words] += 1 }
+            }
+            // What moves is computed a little differently, which a few rays on an edge notice.
+            #expect(wrong.allSatisfy { $0 < 12 }, "at \(t): \(wrong)")
+            func count(_ k: Int, _ x: UInt32) -> Int { (0..<4096).count { a[$0 * words + k] == x } }
+            #expect(count(1, 1) > 100); #expect(count(1, 2) > 100); #expect(count(1, 3) > 30); #expect(count(14, 1) > 100); #expect(count(15, 9) > 100); #expect(count(15, 7) > 100); #expect(count(17, 1) > 1000)
+            #expect((0..<4096).allSatisfy { a[$0 * words + 17] < 2 })
+            #expect(Set((0..<4096).map { a[$0 * words + 9] }).count > 4); #expect(count(11, 1) > 50)
+        }
+    }
+
+    /// The way through scenes in scenes, as the functions see it that the GPU calls.
+    @Test func candidatesThatMoveInScenesOfScenes() throws {
+        func key(_ x: Float) -> MTLMotionKeyframeData { let d = MTLMotionKeyframeData(); d.buffer = space.buffer([SIMD3<Float>(x - 1, -1, 0), SIMD3(x + 1, -1, 0), SIMD3(x, 1, 0)]); return d }
+        func scene(_ shapes: [any MTLAccelerationStructure], _ all: [(shape: Int, x: Float)]) throws -> any MTLAccelerationStructure {
+            let d = MTLInstanceAccelerationStructureDescriptor()
+            d.instancedAccelerationStructures = shapes; d.instanceCount = all.count; d.instanceDescriptorType = .motion; d.instanceDescriptorStride = MemoryLayout<MTLAccelerationStructureMotionInstanceDescriptor>.stride
+            d.instanceDescriptorBuffer = space.buffer(all.enumerated().map { i, one in
+                var x = MTLAccelerationStructureMotionInstanceDescriptor()
+                x.mask = 0xFF; x.accelerationStructureIndex = UInt32(one.shape); x.userID = UInt32(i) * 10 + 3; x.motionTransformsStartIndex = UInt32(i); x.motionTransformsCount = 1; x.motionEndTime = 1
+                return x
+            })
+            let turned = { (x: Float) in MTLPackedFloat4x3(columns: (MTLPackedFloat3Make(1, 0, 0), MTLPackedFloat3Make(0, 1, 0), MTLPackedFloat3Make(0, 0, 1), MTLPackedFloat3Make(x, 0, 0))) }
+            d.motionTransformBuffer = space.buffer(all.map { turned($0.x) }); d.motionTransformCount = all.count
+            return try space.build(d, using: shapes)
+        }
+        let moving = MTLAccelerationStructureMotionTriangleGeometryDescriptor()
+        moving.vertexBuffers = [key(0), key(4)]; moving.vertexStride = 16; moving.triangleCount = 1; moving.opaque = false
+        // One triangle goes from 0 to 4, and its copies begin at 0 and 20, and those of them at 0, 100 and 200.
+        let shape = try space.shape([moving]) { $0.motionKeyframeCount = 2 }, inner = try scene([shape], [(0, 0), (0, 20)]), outer = try scene([inner, shape], [(0, 0), (0, 100), (1, 200)])
+        let s = Shader.kernel("deepAndMoving") { p in
+            let scene = p.next(RaySceneOfScenes<2>.self).made(of: .triangles), out = p.writes(uint.self, each: 6), time = float(p.index % 5) / 4
+            let at = float2(float(p.index / 5) * 20, time * 4), ray = Ray(from: float3(at.x + at.y, 0, -2), along: [0, 0, 1]).at(time: time)
+            @Local var way = uint4(repeating: 99)
+            @Local var labels: uint = 99
+            let hit = scene.nearest(ray) { c in
+                let second = c.depth() > 1
+                way = uint4(c.depth(), c.instance(at: 0), select(second, c.instance(at: 1), 9), uint(c.distance))
+                labels = c.label(at: 0) * 100 + select(second, c.label(at: 1), 0)
+                c.accept()
+            }
+            for k in 0..<4 { out[p.own, uint(k)] = way[k] }
+            out[p.own, 4] = labels; out[p.own, 5] = select(hit.isHit, hit.depth() * 10 + hit.instance(at: 0), 99)
+        }
+        let out = try space.m.run(s, threads: 55, [.handle(outer.gpuResourceID, [outer, inner, shape]), .buffer([UInt32](repeating: 0, count: 330))])[0]
+        for i in 0..<55 {
+            let should: [UInt32] = switch i / 5 { case 0: [2, 0, 0, 2, 303, 20]; case 1: [2, 0, 1, 2, 313, 20]; case 5: [2, 1, 0, 2, 1303, 21]; case 6: [2, 1, 1, 2, 1313, 21]; case 10: [1, 2, 9, 2, 2300, 12]; default: [99, 99, 99, 99, 99, 99] }
+            #expect(Array(out[i * 6..<i * 6 + 6]) == should, "\(i)")
+        }
     }
 }

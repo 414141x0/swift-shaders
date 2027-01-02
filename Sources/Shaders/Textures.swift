@@ -66,7 +66,7 @@ extension Layers { public subscript(i: Int) -> View { self[uint(i)] } }
 /// A texture, and how one looks at it.
 public struct Glance: Sendable {
     let node: Node
-    var layer: uint?, offset: Node?, least: float?, isCoherent = false
+    var layer: uint?, offset: Node?, least: float?, isCoherent = false, isClamped = false, rounding = Rounding.usual
     init(node: Node) { self.node = node }
     private var shape: TextureShape { node.type.shape }
 
@@ -78,8 +78,14 @@ public struct Glance: Sendable {
         if look == .level, let l = least { more = [max(float(node: more[0]), l).node]; least = nil }
         return V(node: Recording.add(.sample, V.shaderType, node, uint(look.rawValue).node, against, many: [s.node, place, layer?.node ?? none, beside, (least ?? 0).node] + more))
     }
-    func read<V: ShaderValue>(_ p: some PixelPlace, level: uint) -> V { V(node: Recording.add(.readTexture, V.shaderType, node, isCoherent ? uint(1).node : .none, many: [p.pixel, p.side ?? uint(0).node, layer?.node ?? uint(0).node, level.node])) }
-    func write<V: ShaderValue>(_ p: some PixelPlace, _ colour: V, level: uint) { Recording.add(.writeTexture, .nothing, node, isCoherent ? uint(1).node : .none, many: [p.pixel, p.side ?? uint(0).node, layer?.node ?? uint(0).node, level.node, colour.node]) }
+    func read<V: ShaderValue>(_ p: some PixelPlace, level: uint, _ pair: PixelPair? = nil) -> V {
+        let none = uint(0).node, edge = isClamped ? Sampler(.nearest, .clamp, inPixels: true).node : none
+        return V(node: Recording.add(.readTexture, V.shaderType, node, isCoherent ? uint(1).node : .none, pair.map { uint($0.rawValue).node } ?? .none, many: [p.pixel, p.side ?? none, layer?.node ?? none, level.node, offset ?? none, edge]))
+    }
+    func read<V: ShaderValue>(pair p: some PixelPlace, level: uint, _ pair: PixelPair) -> (V, V) { let first: V = read(p, level: level, pair); return (first, V(.otherPixel, first.node)) }
+    func write<V: ShaderValue>(_ p: some PixelPlace, _ colour: V, level: uint) {
+        Recording.add(.writeTexture, .nothing, node, isCoherent ? uint(1).node : .none, rounding == .usual ? .none : uint(rounding.rawValue).node, many: [p.pixel, p.side ?? uint(0).node, layer?.node ?? uint(0).node, level.node, colour.node])
+    }
     func fact<V: ShaderValue>(_ f: TextureFact, _ b: Node = .none, _ c: Node = .none) -> V { V(.textureFact, node, b, c, x: Int(f.rawValue)) }
     func size<V: IntegerValue>(level: uint) -> V {
         let n = Int(V.shaderType.lanes), all = [TextureFact.width, .height, .depth].prefix(n).map { fact($0, level.node) as uint }
@@ -108,6 +114,17 @@ public struct TextureOf<Kind: Texel, Form: TextureForm>: TextureView {
     /// What is in one pixel. Beyond the edge it is zero.
     public func read(_ pixel: Form.Pixel, level: uint = 0) -> Kind.Value { glance.read(pixel, level: level) }
     public subscript(pixel: Form.Pixel) -> Kind.Value { read(pixel) }
+    /// Whether it is in memory, of a texture of which only parts are.
+    public func readIfThere(_ pixel: Form.Pixel, level: uint = 0) -> (value: Kind.Value, isThere: bool) { let v = read(pixel, level: level); return (v, bool(.isThere, v.node)) }
+    /// Two pixels at once: this one, and the one on its right or below it. The GPU asks the texture only once for them.
+    ///
+    ///     let (left, right) = picture.pair(p), (above, below) = picture.pair(p, .down)
+    public func pair(_ pixel: Form.Pixel, _ other: PixelPair = .across, level: uint = 0) -> (Kind.Value, Kind.Value) {
+        precondition(Form.form != .volume && (other == .across || Form.form != .line), "there is no such pair in this kind of texture")
+        return glance.read(pair: pixel, level: level, other)
+    }
+    /// The same texture, but beyond its edge a single pixel is the one at the edge, as it is for `sample`, and not zero.
+    public var clamped: Self { var t = self; t.glance.isClamped = true; return t }
 
     public var size: Form.Size { size(level: 0) }
     public func size(level: uint) -> Form.Size { glance.size(level: level) }
@@ -191,6 +208,18 @@ public struct CanvasOf<T: HostNumber, Form: TextureForm, Use: CanvasUse>: Textur
     /// Paints a pixel. Beyond the edge nothing happens.
     public func write(_ colour: Color, at pixel: Form.Pixel, level: uint = 0) { glance.write(pixel, colour, level: level) }
     public var size: Form.Size { glance.size(level: 0) }
+    /// The same picture, for numbers with a fraction that don't fit into its pixels just so: which of the two nearest is painted. Without that, the GPU does what it likes best.
+    public func rounding(_ r: Rounding) -> Self { var c = self; c.glance.rounding = r; return c }
+}
+extension CanvasOf where Form == Flat {
+    /// Takes over what every pixel of a tile keeps, all at once: `canvas.take(pixels, at: t.corner) { $0.colour }`. One thread of the tile does it, for all of them.
+    ///
+    /// That is for what an earlier shader has kept there. What is painted is in `TileColor`, and each thread can write that of its own pixel.
+    public func take<P: Parts, V: HostVector>(_ tile: TileMemory<P>, at corner: uint2, _ part: (P) -> Vector<V>) where V.Scalar == T { takeAny(tile, corner, part) }
+    public func take<P: Parts>(_ tile: TileMemory<P>, at corner: uint2, _ part: (P) -> Value<T>) { takeAny(tile, corner, part) }
+    private func takeAny<P: Parts, V: NumberValue>(_ tile: TileMemory<P>, _ corner: uint2, _ part: (P) -> V) {
+        Recording.add(.copyTile, .nothing, tile.place(of: part), glance.node, corner.node, x: Int(glance.rounding.rawValue))
+    }
 }
 extension CanvasOf where Use == OnlyPaint {
     public subscript(pixel: Form.Pixel) -> Color {

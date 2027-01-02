@@ -26,11 +26,11 @@ public enum AIR {
     }
     static let layout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
 
-    /// A library with these programs, as Metal reads it from a file.
+    /// A library with these programs, as Metal reads it from a file. What a program needs besides itself is in there too: see `Program.split`.
     /// - Parameter bindsTextures: Whether textures and samplers are bound one by one, in the order of the arguments, instead of being found by their numbers. Simulators
     ///   can't do it in another way.
     public static func library(_ programs: [Program], for platform: Platform = .current, bindsTextures: Bool? = nil) -> [UInt8] {
-        let isBound = bindsTextures ?? (platform == .iOSSimulator)
+        let isBound = bindsTextures ?? (platform == .iOSSimulator), programs = programs.flatMap { $0.split() }
         var entries: [UInt8] = [], code: [UInt8] = []
         for (i, p) in programs.enumerated() {
             let bitcode = bitcode(p, for: platform, isBound)
@@ -38,7 +38,7 @@ public enum AIR {
             func tag(_ name: String, _ bytes: [UInt8]) { tags.append(contentsOf: name.utf8); tags.append(bytes.count, size: 2); tags.append(contentsOf: bytes) }
             func numbers(_ xs: [Int], size: Int) -> [UInt8] { var b: [UInt8] = []; for x in xs { b.append(x, size: size) }; return b }
             tag("NAME", Array(p.name.utf8) + [0])
-            let stage: UInt8 = switch p.stage { case .vertex: 0; case .fragment: 1; case .kernel: 2; case .function: 4; case .mesh: 7; case .object: 8 }
+            let stage: UInt8 = switch p.stage { case .vertex: 0; case .fragment: 1; case .kernel: 2; case .function: 4; case .meeting: 6; case .mesh: 7; case .object: 8 }
             tag("TYPE", [stage])
             tag("HASH", fingerprint(bitcode))
             // Where its parts are in the three sections behind this list. The first two have eight bytes for each program.
@@ -76,7 +76,7 @@ public enum AIR {
         let flags: [(Int, String, Int)] = [(1, "wchar_size", 4), (7, "frame-pointer", 2), (7, "air.max_device_buffers", 31), (7, "air.max_constant_buffers", 31), (7, "air.max_threadgroup_buffers", 31), (7, "air.max_textures", 128), (7, "air.max_read_write_textures", 8), (7, "air.max_samplers", 16)]
         let sdk = m.node([.number(2), .text("SDK Version"), .value(pair, m.pair(of: pair, 27, 0))])
         m.name("llvm.module.flags", [sdk] + flags.map { m.node([.number($0.0), .text($0.1), .number($0.2)]) })
-        m.name("air.compile_options", ["air.compile.denorms_disable", p.isPrecise ? "air.compile.fast_math_disable" : "air.compile.fast_math_enable", "air.compile.framebuffer_fetch_enable"].map { m.node([.text($0)]) })
+        m.name("air.compile_options", ["air.compile.denorms_disable", "air.compile.fast_math_disable", "air.compile.framebuffer_fetch_enable"].map { m.node([.text($0)]) })
         m.name("llvm.ident", [m.node([.text("swift-shaders")])])
         m.name("air.version", [m.node([.number(2), .number(9), .number(0)])])
         m.name("air.language_version", [m.node([.text("Metal"), .number(4), .number(0), .number(0)])])

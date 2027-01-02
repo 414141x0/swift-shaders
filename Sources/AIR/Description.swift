@@ -13,7 +13,8 @@ extension Module {
         if p.group > 0 && !p.isForTiles { more.append(.node(node([.text("air.max_work_group_size"), .number(p.group)]))) }
         if p.mostMeshGroups > 0 { more.append(.node(node([.text("air.max_mesh_work_groups"), .number(p.mostMeshGroups)]))) }
         if p.testsFirst { more.append(.text("early_fragment_tests")) }
-        let list = switch p.stage { case .kernel: "air.kernel"; case .vertex: "air.vertex"; case .fragment: "air.fragment"; case .object: "air.object"; case .mesh: "air.mesh"; case .function: "air.visible" }
+        let list = switch p.stage { case .kernel: "air.kernel"; case .vertex: "air.vertex"; case .fragment: "air.fragment"; case .object: "air.object"; case .mesh: "air.mesh"; case .function: "air.visible"; case .meeting: "air.intersection" }
+        if let it = p.meeting { more = [.text(it.kind == .triangle ? "air.triangle" : it.kind == .box ? "air.bounding_box" : "air.curve")] + describe(RayTags(it), levels: it.rules.levels) }
         name(list, [node([function, .node(node(results.map { .node($0) })), .node(node(inputs.map { .node($0) }))] + more)])
     }
 
@@ -35,6 +36,9 @@ extension Module {
             case .coverage: [.text("air.sample_mask")]
             case .stencil: [.text("air.stencil")]
             case .result: [.text("air.visible_output")]
+            case .isTaken: [.text("air.accept_intersection")]
+            case .goesOn: [.text("air.continue_search")]
+            case .takenAt: [.text("air.distance")]
             case .clip, .ofTile, .isHidden, .number: []
             }
             return about(what, AIR.name(type))
@@ -55,7 +59,7 @@ extension Module {
 
     private mutating func describe(_ x: Signature.Parameter, number: Int, _ p: Program, _ s: Signature) -> Int {
         switch x {
-        case .input(let n): return describe(p.inputs[n].0, p.inputs[n].1, number: number)
+        case .input(let n): return describe(p.inputs[n].0, p.inputs[n].1, number: number, p)
         case .kept: return node([.number(number)] + kept(p))
         case .arguments:
             let size = p.hostBytes, fields = node(describeFields(p, isBound: s.parameters.contains { if case .bound = $0 { true } else { false } }))
@@ -98,7 +102,16 @@ extension Module {
         }
     }
 
-    private mutating func describe(_ input: Input, _ type: ValueType, number: Int) -> Int {
+    private func describe(_ tags: RayTags, levels: UInt32) -> [Part] { tags.names.flatMap { [.text("air." + $0)] + ($0 == RayTags.deepName ? [.number(Int(levels) + 1)] : []) } }
+    private static func name(_ x: RayInput) -> String {
+        switch x {
+        case .distance: "distance"; case .far: "max_distance"; case .primitive: "primitive_id"; case .geometry: "geometry_id"; case .instance, .instances: "instance_id"; case .label, .labels: "user_instance_id"
+        case .depth: "instance_id_count"; case .depthOfLabels: "user_instance_id_count"; case .place: "barycentric_coord"; case .isFront: "front_facing"; case .isOpaque: "opaque_primitive"; case .alongCurve: "curve_parameter"; case .origin: "origin"
+        case .direction: "direction"; case .data: "primitive_data"; case .toObject: "world_to_object_transform"; case .toWorld: "object_to_world_transform"; case .load: "payload"
+        }
+    }
+
+    private mutating func describe(_ input: Input, _ type: ValueType, number: Int, _ p: Program) -> Int {
         func spot(_ b: Blend) -> String { b.spot == .centroid ? "centroid" : b.spot == .sample ? "sample" : "center" }
         let what: [String] = switch input {
         case .threadPosition: ["thread_position_in_grid"]
@@ -135,11 +148,18 @@ extension Module {
         case .target: ["render_target"]
         case .parameter: ["visible_input"]
         case .coverageLeft: ["sample_mask_in", "post_depth_coverage"]
-        case .report, .tileRoom: ["buffer", "location_index"]
+        case .report, .tileRoom, .rayFunctions: ["buffer", "location_index"]
+        case .ofRay(let what): [Self.name(what)]
         case .ofTile: []
         }
         var parts: [Part] = [.number(number)] + what.map { .text($0.utf8.last == 0x29 ? $0 : "air." + $0) }
         if input == .report { parts += [.number(1), .number(1), .text("air.read_write"), .text("air.address_space"), .number(1), .text("air.arg_type_size"), .number(4), .text("air.arg_type_align_size"), .number(4)] }
+        if input == .rayFunctions { parts += [.number(2), .number(1), .text("air.read"), .text("air.address_space"), .number(1), .text("air.arg_type_size"), .number(1), .text("air.arg_type_align_size"), .number(1)] }
+        if input == .ofRay(.load), let it = p.meeting {
+            let info = node([.number(0), .number(16), .number(it.byteCount / 16), .text("uint4"), .text("all")])
+            return about(parts + [.text("air.struct_type_info"), .node(info), .text("air.arg_type_size"), .number(it.byteCount), .text("air.arg_type_align_size"), .number(16)], "Load", "load")
+        }
+        if input == .ofRay(.toObject) || input == .ofRay(.toWorld) { return about(parts, "float4x3") }
         if case .tileRoom(let n) = input {
             let size = type.pointee.byteCount
             parts += [.number(n), .number(1), .text("air.read_write"), .text("air.address_space"), .number(3), .text("air.arg_type_size"), .number(size), .text("air.arg_type_align_size"), .number(size)]

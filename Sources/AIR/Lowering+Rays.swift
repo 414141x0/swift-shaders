@@ -7,48 +7,74 @@ import ShaderIR
 struct RayTags: OptionSet {
     var rawValue: UInt8
     static let scene = RayTags(rawValue: 1), triangle = RayTags(rawValue: 2), curve = RayTags(rawValue: 4), world = RayTags(rawValue: 8), time = RayTags(rawValue: 16), deep = RayTags(rawValue: 32)
-    var name: String {
-        (contains(.deep) ? ".multi_level_instancing" : contains(.scene) ? ".instancing" : "") + (contains(.triangle) ? ".triangle_data" : "") + (contains(.curve) ? ".curve_data" : "") + (contains(.world) ? ".world_space_data" : "")
-            + (contains(.time) ? contains(.scene) ? ".primitive_motion.instance_motion" : ".primitive_motion" : "")
+    /// Functions are called on the way.
+    static let calls = RayTags(rawValue: 64)
+    static let deepName = "multi_level_instancing"
+    var names: [String] {
+        var all: [String] = []
+        if contains(.calls) { all.append("intersection_function_buffer") }
+        if contains(.deep) { all.append(Self.deepName) } else if contains(.scene) { all.append("instancing") }
+        if contains(.triangle) { all.append("triangle_data") }
+        if contains(.curve) { all.append("curve_data") }
+        if contains(.world) { all.append("world_space_data") }
+        if contains(.time) { all.append("primitive_motion"); if contains(.scene) { all.append("instance_motion") } }
+        return all
     }
+    var name: String { names.reduce("") { $0 + "." + $1 } }
+}
+extension RayTags {
+    init(_ rules: RayRules, isScene: Bool, isSearch: Bool = false) {
+        self = isScene ? .scene : []
+        if rules.hasTime, !isSearch { insert(.time) }
+        if rules.levels > 1 { insert(.deep) }
+    }
+    /// What the function and the ray that calls it say together: they have to say the same.
+    init(_ m: Meeting) { self.init(m.rules, isScene: m.isScene); insert(.calls); add(facts: m.facts) }
+    mutating func add(_ fact: RayFact, isSearch: Bool = false) {
+        switch fact {
+        case .place, .isFront: insert(.triangle)
+        case .alongCurve: insert(.curve)
+        case .toObject0, .toObject1, .toObject2, .toObject3, .toWorld0, .toWorld1, .toWorld2, .toWorld3: if !isSearch { insert(.world) }
+        case .kind, .distance, .curveDistance, .primitive, .geometry, .data, .instance, .label, .depth, .origin, .direction, .isOpen: break
+        }
+    }
+    mutating func add(facts: UInt32) { for n in 0..<32 as Range<Int32> where facts >> UInt32(n) & 1 == 1 { if let f = RayFact(rawValue: n) { add(f) } } }
 }
 
 extension Lowering {
     /// Looks up what is asked about each ray, and makes room for those that go step by step.
     mutating func prepareRays(_ m: inout Module) {
         for (n, i) in program.instructions.enumerated() where i.op == .trace || i.op == .search {
-            var tags: RayTags = type(i.a).detail == 1 ? .scene : []
-            let rules = RayRules(bits: program.constants[i.b.index].uint)
-            if i.op == .trace, rules.hasTime { tags.insert(.time) }
-            if rules.levels > 1 { tags.insert(.deep) }
+            var tags = RayTags(RayRules(bits: program.constants[i.b.index].uint), isScene: type(i.a).detail == 1, isSearch: i.op == .search)
+            if calls(i) { tags.insert(.calls); tags.add(facts: program.constants[operand(i, 9).index].uint) }
             questions[n] = tags
         }
         guard !questions.isEmpty else { return }
         for i in program.instructions where i.op == .rayFact {
             if let fact = RayFact(rawValue: i.x), wanted[i.a.index]?.contains(fact) != true { wanted[i.a.index, default: []].append(fact) }
-            switch RayFact(rawValue: i.x) ?? .kind {
-            case .place, .isFront: questions[i.a.index]?.insert(.triangle)
-            case .alongCurve: questions[i.a.index]?.insert(.curve)
-            case .toObject0, .toObject1, .toObject2, .toObject3, .toWorld0, .toWorld1, .toWorld2, .toWorld3: if program.instructions[i.a.index].op == .trace { questions[i.a.index]?.insert(.world) }
-            case .kind, .distance, .curveDistance, .primitive, .geometry, .data, .instance, .label, .depth, .origin, .direction, .isOpen: break
-            }
+            questions[i.a.index]?.add(RayFact(rawValue: i.x) ?? .kind, isSearch: program.instructions[i.a.index].op == .search)
         }
         for n in searches { values[n] = call(m.declared(rayKey(.search, 1, n), .changes, m.type(ValueType(form: .search)), levels(n, &m).0) { [name = questions[n]?.name ?? ""] in "air.allocate_intersection_query" + name }, levels(n, &m).1) }
     }
     mutating func finishRays(_ m: inout Module) {
         for n in searches { _ = call(m.declared(rayKey(.search, 2, n), .changes, m.type(.nothing), [m.type(ValueType(form: .search))]) { [name = questions[n]?.name ?? ""] in "air.deallocate_intersection_query" + name }, [values[n]], makesValue: false) }
     }
-    /// How many scenes can be inside of each other, for functions that want to know.
+    /// How many scenes can be inside of each other, for functions that want to know. They also count the shape at the end.
     private func levels(_ n: Int, _ m: inout Module) -> ([Int], [Value]) {
         guard questions[n]?.contains(.deep) == true else { return ([], []) }
         let small = ValueType(.uint8), i = program.instructions[n]
-        return ([m.type(small)], [m.constant(Constant(small, [UInt64(RayRules(bits: program.constants[i.b.index].uint).levels), 0, 0, 0]))])
+        return ([m.type(small)], [m.constant(Constant(small, [UInt64(RayRules(bits: program.constants[i.b.index].uint).levels) + 1, 0, 0, 0]))])
     }
+    /// Whether functions are called on the way of this one.
+    private func calls(_ i: Instruction) -> Bool { i.op == .trace && i.y > 6 }
     private var searches: [Int] { program.instructions.indices.filter { program.instructions[$0].op == .search } }
     private func rayKey(_ op: Op, _ what: Int, _ n: Int) -> UInt64 { UInt64(op.rawValue) << 56 | UInt64(what) << 48 | UInt64(questions[n]?.rawValue ?? 0) << 40 }
 
     mutating func ray(_ i: Instruction, _ number: Int, _ m: inout Module) -> Value {
         if i.op == .sceneCount { return call(m.declared(key(i, type(i.a)), .reads, m.type(.uint), [m.type(type(i.a))]) { "air.get_instance_count_instance_acceleration_structure" }, [value(i.a, &m)]) }
+        if i.op == .sceneShape {
+            return call(m.declared(key(i, type(i.a)), .reads, m.type(i.type), [m.type(type(i.a)), m.type(.uint)]) { "air.get_primitive_acceleration_structure_instance_acceleration_structure" }, [value(i.a, &m), value(i.b, &m)])
+        }
         let none = m.type(.nothing), query = m.type(ValueType(form: .search))
         switch i.op {
         case .trace, .search:
@@ -91,11 +117,17 @@ extension Lowering {
         if isScene { add(u, value(operand(i, 4), &m)) }
         if tags.contains(.time) { add(float, value(operand(i, 5), &m)) }
         if !isSearch {
-            // No functions of the host are asked on the way, so there is nothing to hand to them.
-            let table = m.tableOfHits(), bytes = ValueType.pointer(to: ValueType(.int8), in: .thread)
-            add(table, call(m.declared(1 << 45, .none, table, []) { "air.get_null_intersection_function_table" }, []))
-            add(m.type(bytes), m.zero(bytes))
-            add(m.type(ValueType(.int64)), m.wide(0))
+            let bytes = ValueType.pointer(to: ValueType(.int8), in: .thread), wide = m.type(ValueType(.int64))
+            if calls(i) {
+                // Each function is known by eight bytes, and there is one for each kind of thing.
+                add(m.type(.pointer(to: ValueType(.uint8), in: .device)), value(operand(i, 6), &m))
+                add(wide, m.wide(24)); add(wide, m.wide(8))
+                add(m.type(bytes), value(operand(i, 7), &m)); add(wide, m.wide(Int(program.constants[operand(i, 8).index].uint)))
+            } else {
+                let table = m.tableOfHits()
+                add(table, call(m.declared(1 << 45, .none, table, []) { "air.get_null_intersection_function_table" }, []))
+                add(m.type(bytes), m.zero(bytes)); add(wide, m.wide(0))
+            }
             if tags.contains(.deep) {
                 // Which instances lead there, and the numbers that the host gave them, come back in memory.
                 let (t, v) = levels(number, &m), whole = m.array(of: u, Int(r.levels)), one = m.type(.pointer(to: .uint, in: .thread))
@@ -109,6 +141,8 @@ extension Lowering {
         add(u, m.int(-1)); add(u, m.int(-1)); add(u, m.int(0))
         if isScene { add(flag, m.flag(r.isInPlace)) }
         add(flag, m.flag(r.endsAnywhere))
+        // Which function is the first, and how many there are for each part of a shape.
+        if tags.contains(.calls) { add(u, m.int(0)); add(u, m.int(1)) }
         return (types, values)
     }
 
@@ -116,6 +150,8 @@ extension Lowering {
     private func hit(_ tags: RayTags, _ m: inout Module) -> Int {
         let u = m.type(.uint), float = m.type(ValueType(.float)), three = m.type(ValueType(.float, 3))
         var all = [u, float, u, u, m.type(.pointer(to: ValueType(.uint8), in: .device))]
+        // Which of the functions took it.
+        if tags.contains(.calls) { all.append(u) }
         if tags.contains(.deep) { all.append(m.type(ValueType(.uint8))) } else if tags.contains(.scene) { all += [u, u] }
         if tags.contains(.triangle) { all += [m.type(ValueType(.float, 2)), m.type(.bool)] }
         if tags.contains(.curve) { all.append(float) }
@@ -124,7 +160,7 @@ extension Lowering {
     }
     /// Which part of that struct says it, if one does.
     private func place(of fact: RayFact, _ tags: RayTags) -> Int? {
-        let instance = 5, triangle = instance + (tags.contains(.deep) ? 1 : tags.contains(.scene) ? 2 : 0), curve = triangle + (tags.contains(.triangle) ? 2 : 0), world = curve + (tags.contains(.curve) ? 1 : 0)
+        let instance = tags.contains(.calls) ? 6 : 5, triangle = instance + (tags.contains(.deep) ? 1 : tags.contains(.scene) ? 2 : 0), curve = triangle + (tags.contains(.triangle) ? 2 : 0), world = curve + (tags.contains(.curve) ? 1 : 0)
         return switch fact {
         case .kind: 0
         case .distance: 1

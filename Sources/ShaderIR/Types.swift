@@ -37,6 +37,8 @@ public enum Space: UInt8, BitwiseCopyable, Sendable {
     case payload
     /// Of one pixel, on the tile that it is on.
     case tile
+    /// What goes along with a ray, for the functions that the GPU calls on its way.
+    case ray
 }
 
 /// How the pixels of a texture lie, and what there is of them.
@@ -110,7 +112,7 @@ public struct ValueType: Equatable, BitwiseCopyable, Sendable {
 public struct Ref: Equatable, BitwiseCopyable, Sendable {
     public var rawValue: Int32
     @inlinable public init(rawValue: Int32) { self.rawValue = rawValue }
-    @inlinable init(instruction i: Int) { rawValue = Int32(truncatingIfNeeded: i) }
+    @inlinable package init(instruction i: Int) { rawValue = Int32(truncatingIfNeeded: i) }
     @inlinable init(constant i: Int) { rawValue = ~Int32(truncatingIfNeeded: i) }
     /// Of an operand that isn't there.
     @inlinable public static var none: Ref { Ref(rawValue: .min) }

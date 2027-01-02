@@ -45,7 +45,7 @@ public enum Nested<let most: Int>: SceneLevel { public static var detail: UInt8 
 public typealias RayShape = RayTarget<OneShape>
 /// Many shapes, each at a place of its own, and some of them many times.
 public typealias RayScene = RayTarget<ManyShapes>
-/// A scene that is made of scenes: a town of houses of rooms. `levels` is how many instances there are at most on the way to a shape, from 2 to 16.
+/// A scene that is made of scenes: a town of houses of rooms. `levels` is how many instances there are at most on the way to a shape, from 2 to 15.
 public typealias RaySceneOfScenes<let levels: Int> = RayTarget<Nested<levels>>
 
 /// What rays can hit: a `RayShape` or a `RayScene`.
@@ -53,7 +53,7 @@ public struct RayTarget<Level: RayLevel>: ShaderHandle {
     let node: Node
     private var rules = RayRules()
     public static var handleType: ValueType { ValueType(form: .scene, detail: Level.detail) }
-    public init(handle: Node) { node = handle; precondition(1...16 ~= Level.levels, "a way has up to 16 instances"); rules.levels = UInt32(Level.levels) }
+    public init(handle: Node) { node = handle; precondition(1...15 ~= Level.levels, "a way has up to 15 instances"); rules.levels = UInt32(Level.levels) }
 
     // MARK: What is known about it
 
@@ -72,6 +72,7 @@ public struct RayTarget<Level: RayLevel>: ShaderHandle {
     public func isBlocked(_ ray: Ray) -> bool { RayHit<Level>(node: follow(.trace, ray, endsAnywhere: true), hasCurves: false, ray: ray).isHit }
 
     /// The same, but the program decides about what is open and what is in a box. `candidate` is asked for each of them, in no order, and takes it or doesn't.
+    /// It can use and change everything that is around it, except for memory of the thread or of its group if the ray sees things at a time (`Ray.at(time:)`).
     ///
     ///     let hit = scene.nearest(ray) { candidate in
     ///         If(leaves.sample(place(candidate)).a > 0.5) { candidate.accept() }
@@ -88,7 +89,6 @@ public struct RayTarget<Level: RayLevel>: ShaderHandle {
         Recording.add(op, ValueType(form: op == .trace ? .hit : .search), node, uint(rules(ray, endsAnywhere).bits).node, many: [ray.origin.node, ray.direction.node, ray.near.node, ray.far.node, ray.mask.node, (ray.time ?? 0).node])
     }
     private func ask(_ ray: Ray, _ endsAnywhere: Bool, _ candidate: (RayCandidate<Level>) -> Void) -> RayHit<Level> {
-        precondition(ray.time == nil, "a ray that asks sees no motion")
         let search = follow(.search, ray, endsAnywhere: endsAnywhere), hasCurves = rules.has.contains(.curves)
         While(bool(.step, search)) { candidate(RayCandidate(node: search, hasCurves: hasCurves, ray: ray)) }
         return RayHit(node: search, hasCurves: hasCurves, ray: ray)
@@ -97,6 +97,8 @@ public struct RayTarget<Level: RayLevel>: ShaderHandle {
 extension RayTarget where Level: SceneLevel {
     /// How many shapes there are.
     public var count: uint { uint(.sceneCount, node) }
+    /// One of them by itself, as it was built: not where the scene has it. If there is no such one, it is the last.
+    public func shape(_ i: uint) -> RayShape where Level == ManyShapes { RayShape(handle: Recording.add(.sceneShape, RayShape.handleType, node, i.upTo(count - 1).node)) }
     /// None of them was moved or turned. That makes it quicker.
     public var inPlace: Self { var t = self; t.rules.isInPlace = true; return t }
 }
@@ -183,7 +185,7 @@ extension RayMeeting where Role == Asked {
         let taken = RayHit<Level>(node: node, hasCurves: hasCurves, ray: ray), far = select(taken.isHit, taken.distance, ray.far)
         If(isBox && distance >= ray.near && distance <= far) { answer(.box, distance.node) }
     }
-    /// Asks about nothing else. What was taken so far is the result.
+    /// Asks about nothing else. What was taken so far is the result, and what is opaque and nearer, if something moves.
     public func stop() { answer(.stop) }
     private func answer(_ a: RayAnswer, _ b: Node = .none) { Recording.add(.answer, .nothing, node, b, x: Int(a.rawValue)) }
 }

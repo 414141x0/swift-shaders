@@ -96,5 +96,32 @@ public func pack<V: HostVector, B>(_ v: Vector<V>, _ form: PackedForm<V.Truth, B
 public func unpack<V: HostVector, B>(_ bits: Value<B>, _ form: PackedForm<V.Truth, B>, as type: Vector<V>.Type = Vector<V>.self) -> Vector<V> where V.Scalar: HostFraction {
     Vector<V>(.call, bits.node, x: Int(form.packing.rawValue), function: .unpack)
 }
+
+/// Four numbers with an exponent in 32 bits: with a sign, five bits for the exponent and two behind the point, or with four and three.
+///
+/// The first reaches as far as a `half` and knows ∞; the second is finer, and ends at 448.
+public struct SmallFloats: Sendable {
+    let packing: Packing
+    public static var e4m3x4: Self { Self(packing: .e4m3x4) }
+    public static var e5m2x4: Self { Self(packing: .e5m2x4) }
+}
+/// Eight numbers with an exponent in 32 bits: 0, 0.5, 1, 1.5, 2, 3, 4 or 6, and the same below zero. What matters is what they are multiplied by.
+public struct TinyFloats: Sendable { public static var e2m1x8: Self { Self() } }
+
+/// Which way a number goes that lies between two others.
+public enum PackedRounding: Int, Sendable { case nearest = 0, towardZero, up, down, nearestAway }
+
+/// - Parameter isLimited: Whether what is too large becomes the largest. Otherwise it is ∞; `e4m3x4` has none and always does it.
+public func pack<T: HostFraction>(_ v: Vector<SIMD4<T>>, _ form: SmallFloats, _ rounding: PackedRounding = .nearest, isLimited: Bool = false) -> uint {
+    uint(.call, v.node, x: Int(form.packing.rawValue), y: rounding.rawValue | (isLimited || form.packing == .e4m3x4 ? 1 << 8 : 0), function: .pack)
+}
+public func unpack<T: HostFraction>(_ bits: uint, _ form: SmallFloats, as type: Vector<SIMD4<T>>.Type = Vector<SIMD4<T>>.self) -> Vector<SIMD4<T>> { Vector(.call, bits.node, x: Int(form.packing.rawValue), function: .unpack) }
+public func pack<T: HostFraction>(_ first: Vector<SIMD4<T>>, _ last: Vector<SIMD4<T>>, _ form: TinyFloats, _ rounding: PackedRounding = .nearest) -> uint {
+    uint(.call, first.node, last.node, x: Int(Packing.e2m1x8.rawValue), y: rounding.rawValue | 1 << 8, function: .pack)
+}
+public func unpack<T: HostFraction>(_ bits: uint, _ form: TinyFloats, as type: Vector<SIMD4<T>>.Type = Vector<SIMD4<T>>.self) -> (first: Vector<SIMD4<T>>, last: Vector<SIMD4<T>>) {
+    func part(_ n: Int) -> Vector<SIMD4<T>> { Vector(.call, bits.node, x: Int(Packing.e2m1x8.rawValue), y: n, function: .unpack) }
+    return (part(0), part(1))
+}
 public func packUnorm(_ v: float4) -> uint { pack(v, .unorm4x8) }
 public func unpackUnorm(_ x: uint) -> float4 { unpack(x, .unorm4x8) }

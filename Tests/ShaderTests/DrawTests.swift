@@ -75,6 +75,27 @@ extension Machine {
         #expect(library.functionNames.sorted() == ["everywhere", "k1", "k2", "k3"])
         #expect(try Machine.shared.run(all[2], threads: 4, [.buffer([0, 0, 0, 0])])[0].prefix(4) == [0, 3, 6, 9])
     }
+    @Test func matricesOfLanes() throws {
+        // Made of registers, and looked at there, without a way through memory.
+        func check<T: HostFraction>(_ type: T.Type, _ out: [Float]) {
+            for y in 0..<8 { for x in 0..<8 { #expect(out[y * 8 + x] == Float(y * 8 + x) && out[64 + y * 8 + x] == Float(2 * (y * 8 + x)), "\(T.self) \(y) \(x)") } }
+        }
+        func shader<T: HostFraction>(_ type: T.Type) -> Shader {
+            Shader.kernel("lanes") { p in
+                let out = p.shares(float.self), (y, x) = SIMDGroupMatrix<T>.place(ofLane: p.indexInGroup), first = y * 8 + x
+                let m = SIMDGroupMatrix<T>(lanes: Vector<SIMD2<T>>(uint2(first, first + 1))), twice = SIMDGroupMatrix<T>(diagonal: 2) * m, room = groupRoom(Value<T>.self, count: 64)
+                room.setMatrix(m, at: 0, row: 8)
+                barrier()
+                For((p.indexInGroup..<64).by(32)) { out[$0] = float(room[$0]) }
+                let two = twice.lanes
+                out[64 + first] = float(two.x); out[65 + first] = float(two.y)
+            }
+        }
+        let zeros = floats([Float](repeating: 0, count: 128))
+        check(Float.self, try Machine.shared.run(shader(Float.self), threads: 32, group: 32, [zeros])[0].floats)
+        check(Float16.self, try Machine.shared.run(shader(Float16.self), threads: 32, group: 32, [zeros])[0].floats)
+        check(BFloat16.self, try Machine.shared.run(shader(BFloat16.self), threads: 32, group: 32, [zeros])[0].floats)
+    }
     @Test func matrices() throws {
         let s = Shader.kernel("product") { p in
             let a = p.reads(float.self), b = p.reads(float.self), c = p.shares(float.self)

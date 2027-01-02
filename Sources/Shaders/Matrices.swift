@@ -70,6 +70,14 @@ public struct SIMDGroupMatrix<T: HostFraction>: ShaderValue {
     public mutating func add(_ a: Self, times b: Self) { self = adding(a, times: b) }
     public func adding(_ a: Self, times b: Self) -> Self { Self(.call, a.node, b.node, node, function: .matrixMultiplyAdd) }
 }
+extension SIMDGroupMatrix {
+    /// Which numbers a thread of the SIMD group has in its registers: one at this row and column, and the next one of the row. Apple doesn't say so, but that is how it is, and a test looks after it.
+    public static func place(ofLane lane: uint) -> (row: uint, column: uint) { ((lane >> 2 & 4) + (lane >> 1 & 3), (lane >> 1 & 4) + (lane & 1) * 2) }
+    /// Made of what each thread has at its ``place(ofLane:)``, without a way through memory.
+    public init(lanes two: Vector<SIMD2<T>>) { self.init(.call, two.node, function: .matrixOfLanes) }
+    /// The two numbers of this thread.
+    public var lanes: Vector<SIMD2<T>> { Vector<SIMD2<T>>(.call, node, function: .lanesOfMatrix) }
+}
 public typealias float8x8 = SIMDGroupMatrix<Float>
 public typealias half8x8 = SIMDGroupMatrix<Float16>
 public typealias bfloat8x8 = SIMDGroupMatrix<BFloat16>
@@ -89,6 +97,8 @@ extension Memory {
     package func square<T: HostFraction>(_ i: uint, _ row: uint, _ isTransposed: Bool) -> SIMDGroupMatrix<T> {
         SIMDGroupMatrix(.call, place(i, T.shaderType), .none, row.node.isKnown ? .none : row.node, x: Int(row.node.bits.x), y: isTransposed ? 1 : 0, function: .matrixLoad)
     }
+    package func severalThere<V: HostVector>(_ i: uint) -> Vector<V> { Vector(node: Recording.add(.load, V.shaderType, place(i, V.shaderType), y: V.Scalar.shaderType.byteCount)) }
+    package func setSeveralThere<V: HostVector>(_ v: Vector<V>, _ i: uint) { Recording.add(.store, .nothing, place(i, V.shaderType), v.node, y: V.Scalar.shaderType.byteCount) }
     package func setSquare<T: HostFraction>(_ m: SIMDGroupMatrix<T>, _ i: uint, _ row: uint, _ isTransposed: Bool) {
         Recording.add(.call, .nothing, m.node, place(i, T.shaderType), row.node.isKnown ? .none : row.node, x: Int(row.node.bits.x), y: isTransposed ? 1 : 0, function: .matrixStore)
     }

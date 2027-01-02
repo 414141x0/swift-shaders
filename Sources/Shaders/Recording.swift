@@ -7,12 +7,14 @@ import Sync
 /// Where a value comes from: a place in the program that is being written down, or bits that are known already.
 public struct Node: Sendable {
     package var ref = Ref.none, recording: UInt32 = 0
-    package let type: ValueType
+    public let type: ValueType
     package var bits = SIMD4<UInt64>.zero
     @usableFromInline package init(known type: ValueType, _ bits: SIMD4<UInt64>) { self.type = type; self.bits = bits }
     fileprivate init(_ r: Ref, _ type: ValueType, _ recording: UInt32) { ref = r; self.type = type; self.recording = recording }
     @usableFromInline package static var none: Node { Node(known: .nothing, .zero) }
     package var isKnown: Bool { ref == Ref.none }
+    /// Whether both are the same value of the same program, or the same number that is known.
+    public func isSame(as o: Node) -> Bool { ref == o.ref && recording == o.recording && type == o.type && (!isKnown || bits == o.bits) }
 }
 
 /// The program that is being written down, for all modules of this package.
@@ -47,6 +49,8 @@ package enum Recording {
             return Node(body(&s.recorder!), type, s.serial)
         }
     }
+    /// What is at a place in the program.
+    static func node(of r: Ref) -> Node { state.withLock { s in Node(r, s.recorder?.type(r) ?? .nothing, s.serial) } }
     private static func ref(_ n: Node, _ s: inout State) -> Ref {
         if !n.isKnown {
             precondition(n.recording == s.serial, "a value of one shader was used in another")
@@ -80,8 +84,13 @@ package enum Recording {
 
 /// Nothing in it is computed in another order than it is written, and what isn't a number stays so: for sums that keep what was lost, or for questions about ∞.
 /// Everywhere else the GPU may change the order, unless the whole shader is `precise`.
-public func precisely<R>(_ body: () -> R) -> R {
-    let before = Recording.with { r in let b = r.isPrecise; r.isPrecise = true; return b }
-    defer { Recording.with { $0.isPrecise = before } }
+public func precisely<R>(_ body: () -> R) -> R { computing(.precise, body) }
+/// Nothing in it is ∞ or not a number, and the GPU may count on that. If something is after all, anything may come out.
+///
+/// Everywhere else the GPU may change the order of sums, but ∞ and NaN stay what they are. So this gains little, and is for those who know their numbers.
+public func assumingFinite<R>(_ body: () -> R) -> R { computing(.finite, body) }
+private func computing<R>(_ mode: MathMode, _ body: () -> R) -> R {
+    let before = Recording.with { r in let b = r.math; r.math = mode; return b }
+    defer { Recording.with { $0.math = before } }
     return body()
 }

@@ -5,16 +5,19 @@ import ShaderIR
 extension Lowering {
     mutating func callFunction(_ i: Instruction, _ m: inout Module) -> Value {
         switch i.function {
-        case .matrixLoad, .matrixStore, .matrixFill, .matrixMultiply, .matrixMultiplyAdd: return matrix(i, &m)
+        case .matrixLoad, .matrixStore, .matrixFill, .matrixMultiply, .matrixMultiplyAdd, .matrixOfLanes, .lanesOfMatrix: return matrix(i, &m)
+        case .pack, .unpack: if let p = Packing(rawValue: i.x), p.rounds { return i.function == .pack ? pack(i, p, &m) : unpack(i, p, &m) }
         default: break
         }
         // The GPU only adds and multiplies `bfloat`. Everything else goes by way of `float`.
-        func wide(_ t: ValueType) -> ValueType { t.scalar == .bfloat ? t.with(.float) : t }
+        // Ones are counted in 32 bits: in fewer, the M4 also counts some of what is above them if a number is compared as well (Metal 32023.922 with macOS 27.3).
+        func wide(_ t: ValueType) -> ValueType { t.scalar == .bfloat ? t.with(.float) : i.function == .popcount && t.scalar.byteCount < 4 ? t.with(.uint32) : t }
         var types: [Int] = [], values: [Value] = []
         for r in [i.a, i.b, i.c] where r != .none {
             let t = type(r), v = value(r, &m)
             types.append(m.type(wide(t)))
-            values.append(t.scalar == .bfloat && t.form == .number ? cast(8, v, m.type(wide(t))) : v)
+            let isShort = i.function == .popcount && t.scalar.byteCount < 4
+            values.append(t.scalar == .bfloat && t.form == .number ? cast(8, v, m.type(wide(t))) : isShort ? cast(1, v, m.type(wide(t))) : v)
         }
         let isFast = type(i.a).scalar == .float && !isPrecise && i.function.hasFastForm, of = wide(type(i.a)), t = wide(i.type), s = Lowering.suffix(of), name = i.function.airName
         var k = key(i, of) | (isPrecise ? 1 << 47 : 0)
@@ -36,20 +39,38 @@ extension Lowering {
             case .any, .all, .simdAny, .simdAll, .quadAny, .quadAll: return "air." + name + (of.lanes == 1 ? "" : s)
             case .pack: return "air.pack." + Lowering.form(i.x) + s
             case .unpack: return "air.unpack." + Lowering.form(i.x) + Lowering.suffix(t)
+            case .inPicture, .asDrawn: return "air." + name + s + ".p2i8.i32"
             default: break
             }
             if of.scalar.isFloat { return "air." + (isFast ? "fast_" : "") + (i.function.isOfAll ? "f" : "") + name + s }
             return "air." + name + (i.function.minds ? Lowering.sign(of) : "") + s
         }
         let result = call(f, values, flags: t.scalar.isFloat && t.form == .number ? flags : 0)
-        return t == i.type ? result : cast(7, result, m.type(i.type))
+        return t == i.type ? result : cast(i.type.scalar.isFloat ? 7 : 0, result, m.type(i.type))
     }
     /// What Metal calls a way of packing.
     private static func form(_ x: Int32) -> String {
         switch Packing(rawValue: x) ?? .unorm4x8 {
         case .unorm4x8: "unorm4x8"; case .snorm4x8: "snorm4x8"; case .srgb4x8: "unorm4x8.srgb"; case .unorm2x16: "unorm2x16"; case .snorm2x16: "snorm2x16"
         case .unorm10a2: "unorm.rgb10a2"; case .snorm10a2: "snorm.rgb10a2"; case .unorm565: "unorm.rgb565"
+        case .e4m3x4: "f.pn4e4m3"; case .e5m2x4: "f.pn4e5m2"; case .e2m1x8: "f.pn8e2m1"
         }
+    }
+
+    /// Numbers with an exponent in few bits. `y` says how they are rounded, and from the ninth bit on whether what is too large becomes the largest. `a` has the first four numbers, and `b` the others.
+    private mutating func pack(_ i: Instruction, _ p: Packing, _ m: inout Module) -> Value {
+        let half = type(i.a), isEight = p == .e2m1x8, all = isEight ? ValueType(half.scalar, 8) : half, bytes = ValueType(.uint8, 4), byte = ValueType(.uint8)
+        let x = isEight ? make(8, [.back(value(i.a, &m)), .back(value(i.b, &m)), .back(m.count(8))]) : value(i.a, &m)
+        let f = m.declared(key(i, half) | UInt64(i.x) << 40, .none, m.type(bytes), [m.type(all), m.type(byte), m.type(byte)]) { "air.pack." + Lowering.form(i.x) + ".f" + Lowering.suffix(all) }
+        func small(_ x: Int32) -> Value { m.constant(Constant(byte, [UInt64(x), 0, 0, 0])) }
+        return cast(11, call(f, [x, small(i.y & 255), small(i.y >> 8)]), m.type(i.type))
+    }
+    /// `y` is 1 for the last four of eight numbers.
+    private mutating func unpack(_ i: Instruction, _ p: Packing, _ m: inout Module) -> Value {
+        let isEight = p == .e2m1x8, all = isEight ? ValueType(i.type.scalar, 8) : i.type, bytes = ValueType(.uint8, 4)
+        let f = m.declared(key(i, i.type) | UInt64(i.x) << 40, .none, m.type(all), [m.type(bytes)]) { "air.unpack." + Lowering.form(i.x) + ".f" + Lowering.suffix(all) }
+        let x = call(f, [cast(11, value(i.a, &m), m.type(bytes))])
+        return isEight ? make(8, [.back(x), .back(m.undefined(m.type(all))), .back(m.constant(Constant(ValueType(.uint32, 4), i.y == 1 ? [4, 5, 6, 7] : [0, 1, 2, 3])))]) : x
     }
 
     /// Matrices of a SIMD group. Of those that go to memory or come from there, `x` or `c` is how many numbers are from one row to the next, and `y` is 1 if rows are columns.
@@ -69,6 +90,12 @@ extension Lowering {
                 "air.simdgroup_matrix_8x8_" + (isLoad ? "load" : "store") + Lowering.suffix(matrix) + ".p\(pointer.space.number)" + Lowering.suffix(matrix.lane).dropFirst()
             }
             return call(f, values, makesValue: isLoad)
+        case .matrixOfLanes, .lanesOfMatrix:
+            // Each thread has two of the 64 numbers in its registers. In memory, they are at the beginning of its matrix.
+            let isMade = i.function == .matrixOfLanes, all = isMade ? t : of, two = isMade ? of : t, size = 64 * of.scalar.byteCount
+            let whole = room(m.type(all), alignment: size, &m), mine = cast(11, whole, m.pointer(to: m.type(two), .thread))
+            store(a, of, at: isMade ? mine : whole, alignment: size)
+            return load(t, isMade ? whole : mine, &m, alignment: size)
         case .matrixFill: return call(m.declared(k, .threads, m.type(t), [m.type(of)]) { "air.simdgroup_matrix_8x8_init_diag" + Lowering.suffix(t) + s }, [a])
         default:
             let all = m.type(of), c = i.c == .none ? m.zero(t) : value(i.c, &m)
@@ -102,7 +129,7 @@ extension Function {
         case .sign: "sign"; case .fma: "fma"; case .dot: "dot"; case .mix: "mix"
         case .popcount: "popcount"; case .clz: "clz"; case .ctz: "ctz"; case .reverseBits: "reverse_bits"; case .multiplyHigh: "mul_hi"; case .rotate: "rotate"; case .extractBits: "extract_bits"
         case .absDifference: "abs_diff"; case .addSaturated: "add_sat"; case .subtractSaturated: "sub_sat"; case .halfSum: "hadd"; case .halfSumUp: "rhadd"; case .multiplyHighAdd: "mad_hi"
-        case .multiplyAddSaturated: "mad_sat"; case .multiply24: "mul24"; case .multiplyAdd24: "mad24"; case .pack: "pack"; case .unpack: "unpack"; case .any: "any"; case .all: "all"
+        case .multiplyAddSaturated: "mad_sat"; case .multiply24: "mul24"; case .multiplyAdd24: "mad24"; case .pack: "pack"; case .unpack: "unpack"; case .inPicture: "map_physical_to_screen_coordinates"; case .asDrawn: "map_screen_to_physical_coordinates"; case .any: "any"; case .all: "all"
         case .dfdx: "dfdx"; case .dfdy: "dfdy"; case .fwidth: "fwidth"
         case .simdSum: "simd_sum"; case .simdProduct: "simd_product"; case .simdMin: "simd_min"; case .simdMax: "simd_max"; case .simdAnd: "simd_and"; case .simdOr: "simd_or"; case .simdXor: "simd_xor"
         case .simdPrefixSum: "simd_prefix_exclusive_sum"; case .simdPrefixSumInclusive: "simd_prefix_inclusive_sum"
@@ -118,7 +145,7 @@ extension Function {
         case .quadRotateDown: "quad_shuffle_rotate_down"; case .quadRotateUp: "quad_shuffle_rotate_up"; case .quadShuffleXor: "quad_shuffle_xor"
         case .quadFillDown: "quad_shuffle_and_fill_down"; case .quadFillUp: "quad_shuffle_and_fill_up"
         case .quadAny: "quad_any"; case .quadAll: "quad_all"; case .quadIsFirst: "quad_is_first"; case .quadBallot: "quad_ballot"; case .quadActive: "quad_active_threads_mask"
-        case .matrixLoad, .matrixStore, .matrixFill, .matrixMultiply, .matrixMultiplyAdd: ""
+        case .matrixLoad, .matrixStore, .matrixFill, .matrixMultiply, .matrixMultiplyAdd, .matrixOfLanes, .lanesOfMatrix: ""
         }
     }
 }

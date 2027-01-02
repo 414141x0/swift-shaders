@@ -106,6 +106,8 @@ struct Module {
     mutating func wide(_ x: Int) -> Value { constant(Constant(ValueType(.int64), [UInt64(bitPattern: Int64(x)), 0, 0, 0])) }
     mutating func pair(_ x: Int, _ y: Int) -> Value { pair(of: type(ValueType(.int64, 2)), x, y) }
     mutating func pair(of t: Int, _ x: Int, _ y: Int) -> Value { constant(t, 22, [.number(x), .number(y)]) }
+    /// 0, 1, 2 … as so many lanes.
+    mutating func count(_ n: Int) -> Value { let t = type(ValueType(.uint32, n)); return constant(t, 22, (0..<n).map { .number($0) }) }
     mutating func flag(_ x: Bool) -> Value { constant(Constant(.bool, [x ? 1 : 0, 0, 0, 0])) }
     mutating func zero(_ t: ValueType) -> Value { constant(Constant(t, .zero)) }
     mutating func undefined(_ t: Int) -> Value { Value(.constant, remembered(2 << 40 | UInt64(t)) { $0.constant(t, 3, []).index }) }
@@ -286,7 +288,7 @@ extension TextureShape {
 }
 
 extension Space {
-    var number: Int { switch self { case .thread: 0; case .device: 1; case .constant: 2; case .group: 3; case .tile: 4; case .payload: 6 } }
+    var number: Int { switch self { case .thread: 0; case .device: 1; case .constant: 2; case .group: 3; case .tile: 4; case .ray: 5; case .payload: 6 } }
 }
 
 func log2(_ x: Int) -> Int { x.trailingZeroBitCount }

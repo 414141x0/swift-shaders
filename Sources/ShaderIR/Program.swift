@@ -26,12 +26,17 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
     case room, groupRoom
     /// The struct of all arguments, an input of the stage (`x`), a sampler that is known (`x`, `y`: its bits).
     case arguments, input, fixedSampler
-    /// The texture or sampler of field `x`, or number `a` of those that it has.
+    /// The texture or sampler of field `x`, or number `a` of those that it has. `c` is where the arguments are, if the program has none by itself.
     case handle
     // Textures. `a` is the texture; `x` and `y` say where the other operands are. `b` of `sample` is a `Look`, and `c` what a depth is compared with.
+    // `b` of the others is whether it goes past what a core keeps. `c` of `readTexture` is a `PixelPair` if there are two, and that of `writeTexture` a `Rounding`.
     case sample, readTexture, writeTexture
     /// Whether all that `a` has looked at is in memory, of a texture that is only there in parts.
     case isThere
+    /// The second one of two pixels that `a` has read.
+    case otherPixel
+    /// Puts what all pixels of the tile keep at `a` into the texture `b`, from the place `c` on. `x` is a `Rounding`.
+    case copyTile
     /// `x` is a `TextureFact`. `b` is a level, or a sampler, and `c` the place where that one looks.
     case textureFact
     /// One number of a pixel that many threads can change. `x` and `y` say where the place, the layer, the operand and what is expected are, `b` is an `AtomicKind`.
@@ -40,13 +45,14 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
     case textureFence
     // Rays. `a` is a scene, or what came of one.
     /// What the ray hits first. `b` is a known `RayRules`; the operands are where the ray begins, its direction, the nearest and the farthest place, a mask and a time.
+    /// If functions are called on the way, there are four more: where those are, what goes along with the ray, how many bytes that has, and what is asked for (see `Meeting`).
     case trace
     /// The same, but the program decides what counts as a hit: `step` goes to the next candidate and says if there is one, `answer` takes it (`x` is a `RayAnswer`, `b` the distance).
     case search, step, answer
     /// `x` is a `RayFact`; `y` is 0 for what was hit in the end, 1 for the candidate.
     case rayFact
-    /// How many there are in a scene.
-    case sceneCount
+    /// How many there are in a scene, and shape `b` of it.
+    case sceneCount, sceneShape
     // What the GPU is to do later.
     /// Says something about command `b` of the list `a`. `c` is a known `CommandPart`.
     case command
@@ -75,7 +81,7 @@ public enum Op: UInt8, BitwiseCopyable, Sendable {
 
     /// Whether it does something besides making a value.
     @inlinable public var hasEffect: Bool {
-        switch self { case .store, .atomic, .writeTexture, .textureAtomic, .textureFence, .search, .step, .answer, .command, .invoke, .note, .writeTarget, .setMesh, .barrier, .fence, .discard, .block, .jump, .branch, .choose, .leave: true; default: false }
+        switch self { case .store, .atomic, .writeTexture, .textureAtomic, .textureFence, .search, .step, .answer, .command, .invoke, .note, .writeTarget, .setMesh, .copyTile, .barrier, .fence, .discard, .block, .jump, .branch, .choose, .leave: true; default: false }
     }
     @inlinable public var takesMany: Bool { switch self { case .phi, .leave, .sample, .readTexture, .writeTexture, .textureAtomic, .trace, .search, .command, .invoke, .note: true; default: false } }
 }
@@ -93,8 +99,10 @@ public enum Function: UInt8, BitwiseCopyable, Sendable {
     // Of whole numbers.
     case popcount, clz, ctz, reverseBits, multiplyHigh, rotate, extractBits
     case absDifference, addSaturated, subtractSaturated, halfSum, halfSumUp, multiplyHighAdd, multiplyAddSaturated, multiply24, multiplyAdd24
-    /// Several numbers in few bits. The types say how wide the numbers are, `Packing` in which form.
+    /// Several numbers in few bits. The types say how wide the numbers are, `Packing` in which form. Those of eight numbers take two vectors, and give the one that `y` says.
     case pack, unpack
+    /// Where in the picture something is that was drawn there with fewer pixels, and back. `b` is what the host knows about it, and `c` the layer.
+    case inPicture, asDrawn
     case any, all
     // How a value changes from one pixel to the next.
     case dfdx, dfdy, fwidth
@@ -110,6 +118,8 @@ public enum Function: UInt8, BitwiseCopyable, Sendable {
     case quadAny, quadAll, quadIsFirst, quadIsHelper, quadBallot, quadActive
     // Matrices of a SIMD group.
     case matrixLoad, matrixStore, matrixFill, matrixMultiply, matrixMultiplyAdd
+    /// Made of two numbers of each thread, and those two numbers of it.
+    case matrixOfLanes, lanesOfMatrix
     /// Whether the threads have to come to it together.
     @inlinable public var isOfMany: Bool { rawValue >= Function.dfdx.rawValue }
     @inlinable public var hasEffect: Bool { self == .matrixStore }
@@ -118,7 +128,17 @@ public enum Function: UInt8, BitwiseCopyable, Sendable {
 }
 
 /// How several numbers are in few bits: from 0 to 1 or from −1 to 1, and how many bits each has.
-public enum Packing: Int32, CaseIterable, BitwiseCopyable, Sendable { case unorm4x8, snorm4x8, srgb4x8, unorm2x16, snorm2x16, unorm10a2, snorm10a2, unorm565 }
+public enum Packing: Int32, CaseIterable, BitwiseCopyable, Sendable {
+    case unorm4x8, snorm4x8, srgb4x8, unorm2x16, snorm2x16, unorm10a2, snorm10a2, unorm565
+    /// With an exponent: a sign, so many bits for the exponent, and so many behind the point.
+    case e4m3x4, e5m2x4, e2m1x8
+    /// Whether it says how to round, and what becomes of what is too large.
+    @inlinable public var rounds: Bool { rawValue >= Packing.e4m3x4.rawValue }
+}
+/// What becomes of a number that lies between two that can be kept: what the GPU does by itself, the nearer one (the even one, if both are as near), or the one that is nearer to zero.
+public enum Rounding: UInt32, BitwiseCopyable, Sendable { case usual, nearest, towardZero }
+/// Two pixels that are read at once: the other one is on the right, or below.
+public enum PixelPair: UInt32, BitwiseCopyable, Sendable { case across = 1, down }
 
 /// How a texture is looked at: which of its levels fits, a certain one, so many more than fits, the one that fits such steps, or four pixels at once.
 public enum Look: UInt32, BitwiseCopyable, Sendable { case fitting, level, bias, steps, gather }
@@ -160,7 +180,7 @@ public struct RayRules: Equatable, BitwiseCopyable, Sendable {
     /// Whether anything ends the ray, and whether nothing in the scene was moved from where it was built.
     public var endsAnywhere = false, isInPlace = false
     public var hasTime = false
-    /// How many scenes can be inside of each other, from 1 to 16.
+    /// How many instances can be on the way to a shape, from 1 to 15.
     public var levels: UInt32 = 1
     @inlinable public init() {}
     @inlinable public var bits: UInt32 {
@@ -186,10 +206,19 @@ public enum RayFact: Int32, BitwiseCopyable, Sendable {
 }
 public enum RayAnswer: Int32, BitwiseCopyable, Sendable { case triangle, curve, box, stop }
 
+/// What may become of fractions on the way to a faster program.
+public enum MathMode: UInt8, BitwiseCopyable, Sendable {
+    /// Sums may be taken in another order, and products and sums become one step. ∞ and what isn't a number stay what they are.
+    case relaxed
+    /// Besides, nothing is ∞ or not a number: if something is after all, anything may come out.
+    case finite
+    /// Everything is computed just as it is written.
+    case precise
+}
+
 public struct Instruction: Equatable, BitwiseCopyable, Sendable {
     public var op: Op, function: Function
-    /// Whether nothing may be computed in another order here, even if it may elsewhere.
-    public var isPrecise = false
+    public var math = MathMode.relaxed
     public var type: ValueType
     public var a: Ref, b: Ref, c: Ref
     /// What is known. Of those that take many operands: where the first is in `Program.operands`, and how many there are.
@@ -205,6 +234,8 @@ public enum Stage: UInt8, Sendable {
     case kernel, vertex, fragment, object, mesh
     /// One that other programs call, and that the GPU chooses.
     case function
+    /// One that the GPU calls on the way of a ray, see `Program.split`.
+    case meeting
 }
 
 /// What a stage gets from the GPU, or from the stage before it.
@@ -233,6 +264,8 @@ public enum Input: Equatable, Sendable {
     /// Where to tell of an index that there isn't: four numbers in a buffer of the host, which are 0 before. The first is 1 afterwards. Then come the number of the array,
     /// from 1 on, the index, and how much there is.
     case report
+    /// Where the functions are that the GPU calls on the way of rays, and what it tells one of those.
+    case rayFunctions, ofRay(RayInput)
 }
 
 public enum Output: Equatable, Sendable {
@@ -249,6 +282,8 @@ public enum Output: Equatable, Sendable {
     case ofTile(Int)
     /// What a function gives.
     case result
+    /// Whether what a ray meets is taken, whether the ray goes on, and how far away a box is hit.
+    case isTaken, goesOn, takenAt
 }
 /// What a shader promises about the depth that it gives: that it is never nearer, or never farther, than that of the triangle. So more can be left out before it runs.
 public enum DepthHint: UInt8, Sendable { case any, farther, nearer }
@@ -313,6 +348,8 @@ public struct Program: Sendable {
         public init(corners: Int, triangles: Int, each: Int = 3, cornerData: [ValueType], triangleData: [ValueType]) { (self.corners, self.triangles, self.each, self.cornerData, self.triangleData) = (corners, triangles, each, cornerData, triangleData) }
     }
     public var mesh: Mesh?
+    /// What it is for, if the GPU calls it on the way of a ray.
+    public var meeting: Meeting?
     /// How much an object shader hands to its mesh shaders, and how many groups of them it starts at most.
     public var payloadBytes = 0, mostMeshGroups = 0
     /// What each pixel keeps on its tile: the types, and where each is. A kernel that has it runs once for each tile.

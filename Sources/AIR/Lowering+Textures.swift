@@ -51,22 +51,50 @@ extension Lowering {
         return field(found, 0)
     }
 
-    /// Reads or writes one pixel; if there is a second part, past what a core keeps. The operands are the place, the side, the layer, the level or the sample, and the colour.
-    mutating func pixel(_ i: Instruction, _ m: inout Module) -> Value {
-        let texture = type(i.a), shape = texture.shape, u = m.type(.uint), (_, at, beside) = places(shape), isRead = i.op == .readTexture
+    /// Reads or writes a pixel; if there is a second part, past what a core keeps. The operands are the place, the side, the layer, the level or the sample, and then the colour, or what
+    /// is beside the place and the sampler that knows what is beyond the edge.
+    mutating func pixel(_ i: Instruction, _ number: Int, _ m: inout Module) -> Value {
+        let texture = type(i.a), shape = texture.shape, u = m.type(.uint), (_, at, beside) = places(shape), isRead = i.op == .readTexture, isShared = i.b != .none
         let t = isRead && shape.isDepth ? ValueType(.float) : ValueType(texture.scalar, 4), suffix = (isRead && t.scalar.isFloat ? "" : Lowering.sign(t)) + Lowering.suffix(t)
         var all = Given(types: [m.type(texture)], values: [value(i.a, &m)])
-        if isRead { all.add(m.type(.sampler), call(m.declared(1 << 47, .changes, m.type(.sampler), []) { "air.get_read_sampler" }, [])) }
-        if shape.isDepth { all.add(u, m.int(1)) }
+        if isRead { all.add(m.type(.sampler), type(operand(i, 5)) == .sampler ? value(operand(i, 5), &m) : call(m.declared(1 << 47, .changes, m.type(.sampler), []) { "air.get_read_sampler" }, [])) }
+        if shape.isDepth, !isRead || i.c == .none { all.add(u, m.int(1)) }
         all.add(m.type(at), value(operand(i, 0), &m))
         if shape.form == .cube { all.add(u, value(operand(i, 1), &m)) }
         if shape.isLayered { all.add(u, value(operand(i, 2), &m)) }
-        if !isRead { all.add(m.type(t), value(operand(i, 4), &m)) } else if let beside, shape.form != .line, !shape.hasSamples { all.add(m.type(beside), m.zero(beside)) }
+        let k = key(i, texture) | (isShared ? 1 << 40 : 0), name = shape.name + (isShared ? ".device_coherent" : "")
+        guard isRead else {
+            let rounding = Rounding(rawValue: i.c == .none ? 0 : program.constants[i.c.index].uint) ?? .usual
+            all.add(m.type(t), value(operand(i, 4), &m)); all.add(u, value(operand(i, 3), &m)); all.add(u, m.int(Int(texture.access.rawValue)))
+            return call(m.declared(k | UInt64(rounding.rawValue) << 41, .writes, m.type(.nothing), all.types) { "air.write_" + name + rounding.airName + (t.scalar.isFloat ? Lowering.suffix(t) : suffix) }, all.values, makesValue: false)
+        }
+        if let beside, shape.form != .line, !shape.hasSamples { all.add(m.type(beside), type(operand(i, 4)) == beside ? value(operand(i, 4), &m) : m.zero(beside)) }
         all.add(u, value(operand(i, 3), &m))
         all.add(u, m.int(Int(texture.access.rawValue)))
-        let isShared = i.b != .none, k = key(i, texture) | (isShared ? 1 << 40 : 0), name = shape.name + (isShared ? ".device_coherent" : "")
-        if isRead { return field(call(m.declared(k, .reads, answer(t, &m), all.types) { "air.read_" + name + suffix }, all.values), 0) }
-        return call(m.declared(k, .writes, m.type(.nothing), all.types) { "air.write_" + name + (t.scalar.isFloat ? Lowering.suffix(t) : suffix) }, all.values, makesValue: false)
+        guard i.c != .none else {
+            let found = call(m.declared(k, .reads, answer(t, &m), all.types) { "air.read_" + name + suffix }, all.values)
+            answers[number] = found
+            return field(found, 0)
+        }
+        // Two at once come back in memory. Nobody asks which of them are there.
+        let isAcross = program.constants[i.c.index].uint == PixelPair.across.rawValue, two = m.array(of: m.type(t), 2), room = room(two, alignment: 16, &m), missing = ValueType.pointer(to: ValueType(.int8), in: .thread)
+        func place(_ k: Int, _ m: inout Module) -> Value { address(two, room, [m.wide(0), m.wide(k)]) }
+        all.add(m.type(.pointer(to: t, in: .thread)), place(0, &m)); all.add(m.type(missing), m.zero(missing))
+        let size = ValueType(.int32, 2)
+        all.add(m.type(size), m.constant(Constant(size, isAcross ? [2, 1, 0, 0] : [1, 2, 0, 0])))
+        _ = call(m.declared(k | 1 << 41, .changes, m.type(.nothing), all.types) { "air.block_read_" + name + suffix }, all.values, makesValue: false)
+        others[number] = load(t, place(1, &m), &m)
+        return load(t, place(0, &m), &m)
+    }
+
+    /// Puts what all pixels of the tile keep into a texture.
+    mutating func copyTile(_ i: Instruction, _ m: inout Module) -> Value {
+        let texture = type(i.b), from = type(i.a), t = from.pointee, u = m.type(.uint), two = ValueType(.uint16, 2), bytes = ValueType.pointer(to: ValueType(.int8), in: .tile), rounding = Rounding(rawValue: UInt32(i.x)) ?? .usual
+        var all = Given(types: [m.type(texture), m.type(bytes)], values: [value(i.b, &m), cast(11, value(i.a, &m), m.type(bytes))])
+        // The whole tile, from its first pixel on.
+        all.add(m.type(.bool), m.flag(false)); all.add(m.type(two), m.zero(two)); all.add(m.type(two), m.undefined(m.type(two)))
+        all.add(m.type(ValueType(.uint32, 2)), value(i.c, &m)); all.add(u, m.int(0)); all.add(m.type(.bool), m.flag(false)); all.add(u, m.int(Int(texture.access.rawValue)))
+        return call(m.declared(key(i, t) | UInt64(rounding.rawValue) << 40, .changes, m.type(.nothing), all.types) { "air.write_imageblock_slice_to_" + texture.shape.name + rounding.airName + Lowering.suffix(t) }, all.values, makesValue: false)
     }
 
     /// Something about a texture, or how many functions a table has.
@@ -121,4 +149,7 @@ extension Lowering {
             return extract(call(f, [a] + place.values + [x] + order), m.int(0))
         }
     }
+}
+extension Rounding {
+    fileprivate var airName: String { switch self { case .usual: ""; case .nearest: ".rte"; case .towardZero: ".rtz" } }
 }

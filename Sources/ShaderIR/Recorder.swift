@@ -11,19 +11,29 @@ public struct Recorder: Sendable {
     /// Whether the GPU ever comes to this place. What is behind a `break` isn't written down.
     public private(set) var isReachable = true
     /// For a value that turned out to be another one.
-    var same: [Int32: Ref] = [:]
+    var same = Notes(Ref.none)
     /// The largest that some values can be, where it doesn't follow from how they are made.
-    var limits: [Int32: UInt32] = [:]
+    var limits = Notes(UInt32.max)
     var frames: [Frame] = []
     /// The struct of all arguments, and how many of them are buffers.
     let arguments = Ref(instruction: 1)
     var buffers = 0, inputs: [Ref] = []
-    /// Whether what comes now has to be computed just as it is written.
-    public var isPrecise = false
+    /// How what comes now is computed.
+    public var math = MathMode.relaxed
     /// Whether the program is to tell of an index that there isn't.
     public let tells: Bool
     /// The pieces of the program that are over, and that the GPU may not have come to. What was made there can't be used any more, except for what variables have taken out of there.
-    private var over: [Range<Int>] = [], kept: Set<Int32> = []
+    private var over: [Range<Int>] = [], kept = Notes(false)
+    /// Something about a few of the instructions, by their number.
+    struct Notes<T: BitwiseCopyable & Sendable>: Sendable {
+        private var all: [T] = []
+        private let none: T
+        init(_ none: T) { self.none = none }
+        subscript(r: Ref) -> T {
+            @inline(__always) get { r.index < all.count ? all[r.index] : none }
+            set { while all.count <= r.index { all.append(none) }; all[r.index] = newValue }
+        }
+    }
 
     /// A way from one block to another, and what the variables were on it.
     struct Edge: Sendable { var from: Label, variables: [Ref] }
@@ -60,7 +70,7 @@ public struct Recorder: Sendable {
     @discardableResult public mutating func add(_ i: Instruction) -> Ref {
         guard isReachable else { return constant(Constant(i.type, .zero)) }
         program.instructions.append(i)
-        if isPrecise { program.instructions[program.instructions.count - 1].isPrecise = true }
+        if math != .relaxed { program.instructions[program.instructions.count - 1].math = math }
         return Ref(instruction: program.instructions.count - 1)
     }
     @discardableResult public mutating func add(_ op: Op, _ type: ValueType, _ a: Ref = .none, _ b: Ref = .none, _ c: Ref = .none, many: [Ref], function: Function = .sin) -> Ref {
@@ -73,9 +83,9 @@ public struct Recorder: Sendable {
     public func known(_ r: Ref) -> Constant? { r.isConstant ? program.constants[r.index] : nil }
 
     /// What a value turned out to be.
-    func resolved(_ r: Ref) -> Ref {
+    package func resolved(_ r: Ref) -> Ref {
         var r = r
-        while r.isInstruction, let s = same[r.rawValue] { r = s }
+        while r.isInstruction { let s = same[r]; if s == .none { break }; r = s }
         return r
     }
 
@@ -105,19 +115,20 @@ public struct Recorder: Sendable {
         // It is there everywhere, even if this is a place where nobody comes.
         program.instructions.append(Instruction(.input, type, x: Int32(program.inputs.count - 1)))
         inputs.append(Ref(instruction: program.instructions.count - 1))
-        if program.group > 0, i == .indexInGroup || i == .positionInGroup { limits[inputs[inputs.count - 1].rawValue] = UInt32(program.group - 1) }
+        if program.group > 0, i == .indexInGroup || i == .positionInGroup { limits[inputs[inputs.count - 1]] = UInt32(program.group - 1) }
         return inputs[inputs.count - 1]
     }
 
     // MARK: Ranges
 
     /// Says that `r` is never more than `most` from here on.
-    public mutating func limit(_ r: Ref, to most: UInt32) { if r.isInstruction { limits[r.rawValue] = most } }
+    public mutating func limit(_ r: Ref, to most: UInt32) { if r.isInstruction { limits[r] = most } }
     /// The largest that a whole number without a sign can be, as far as one can tell from how it is made. What is known to be inside of an array needn't be checked.
     public func largest(_ r: Ref, depth: Int = 0) -> UInt32 {
         if let c = known(r) { return c.bits.x > UInt64(UInt32.max) ? .max : c.uint }
         guard r.isInstruction, depth < 16 else { return .max }
-        if let l = limits[r.rawValue] { return l }
+        let l = limits[r]
+        if l != .max { return l }
         let i = program.instructions[r.index]
         func most(_ r: Ref) -> UInt32 { largest(r, depth: depth + 1) }
         func whole(_ r: Ref) -> UInt32? { known(r)?.uint }
@@ -155,7 +166,7 @@ public struct Recorder: Sendable {
         guard r.isInstruction, let last = over.last, r.index < last.upperBound else { return true }
         var low = 0, high = over.count
         while low < high { let m = (low + high) / 2; if over[m].upperBound <= r.index { low = m + 1 } else { high = m } }
-        return !over[low].contains(r.index) || program.instructions[r.index].op == .input || kept.contains(r.rawValue)
+        return !over[low].contains(r.index) || program.instructions[r.index].op == .input || kept[r]
     }
 
     mutating func label() -> Label { labels += 1; return Label(number: labels - 1) }
@@ -173,7 +184,7 @@ public struct Recorder: Sendable {
             let first = resolved(edges[0].variables[v])
             if edges.allSatisfy({ resolved($0.variables[v]) == first }) {
                 variables[v] = first
-                if !isThere(first) { kept.insert(first.rawValue) }
+                if !isThere(first) { kept[first] = true }
             } else {
                 let type = program.type(of: first)
                 variables[v] = add(.phi, type, many: edges.flatMap { [$0.variables[v], Ref(rawValue: $0.from.number)] })
@@ -241,11 +252,11 @@ public struct Recorder: Sendable {
                 program.operands[start + 2] = back.variables[v]
                 program.operands[start + 3] = Ref(rawValue: back.from.number)
                 let last = resolved(back.variables[v])
-                if last == phi || last == resolved(l.before[v]) { same[phi.rawValue] = l.before[v] }
+                if last == phi || last == resolved(l.before[v]) { same[phi] = l.before[v] }
             }
         } else {
             // It is never done twice.
-            for (v, phi) in l.phis.enumerated() { same[phi.rawValue] = l.before[v] }
+            for (v, phi) in l.phis.enumerated() { same[phi] = l.before[v] }
         }
         close(from: l.start)
         start(frame.end, from: frame.leaving, depth: frame.depth)

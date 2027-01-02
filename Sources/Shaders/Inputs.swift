@@ -26,8 +26,8 @@ extension ShaderInputs {
     /// As many as there are, whose numbers are in an array of the host.
     public func textures<T: HostNumber>(of type: T.Type = Float16.self) -> Textures<T> { Textures(from: self) }
 
-    package func buffer(_ kind: Field.Kind, _ type: ValueType, _ stride: Int, each: Int = 0) -> Memory {
-        let t = ValueType.pointer(to: type, in: .device)
+    package func buffer(_ kind: Field.Kind, _ type: ValueType, _ stride: Int, each: Int = 0, in space: Space = .device) -> Memory {
+        let t = ValueType.pointer(to: type, in: space)
         var number = 0, count = Ref.none
         let p = Recording.node(t) { r in let b = r.buffer(kind, t, stride: stride, each: each); (count, number) = (b.count, b.number); return b.pointer }
         return Memory(pointer: p, count: uint(node: Recording.node(.uint) { _ in count }), stride: stride, number: number)

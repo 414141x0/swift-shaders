@@ -103,6 +103,12 @@ public struct TileMemory<P: Parts>: Sendable {
         get { var p = P(), v = PartVisitor(.reading { n, type in Recording.add(.load, type, place(pixel, n)) }); p.visit(&v); return p }
         nonmutating set { for (n, x) in newValue.nodes.enumerated() { Recording.add(.store, .nothing, place(pixel, n), x) } }
     }
+    /// Where the first pixel keeps one of its parts.
+    func place<V: NumberValue>(of part: (P) -> V) -> Node {
+        let all = self[ushort2(0, 0)], chosen = part(all).node
+        guard let n = all.nodes.firstIndex(where: { $0.isSame(as: chosen) }) else { preconditionFailure("only a part as it is can be taken, and nothing that is worked out from it") }
+        return place(ushort2(0, 0), n)
+    }
     private func place(_ pixel: ushort2, _ n: Int) -> Node {
         let tile = Recording.with { $0.program.tile }, t = ValueType.pointer(to: tile?.types[n] ?? .nothing, in: .tile)
         return Recording.add(.tilePixel, t, pixel.node, sample.node, x: tile?.offsets[n] ?? 0)
@@ -123,4 +129,6 @@ extension KernelInputs {
     /// For a kernel that runs for each tile: which pixel of it this thread has, and which one that is in the whole picture.
     public var pixel: ushort2 { ushort2(positionInGroup.xy) }
     public var pixelInPicture: uint2 { position.xy }
+    /// Where in the picture the tile begins.
+    public var corner: uint2 { group.xy * groupSize.xy }
 }

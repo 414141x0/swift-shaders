@@ -67,6 +67,9 @@ What not every shader needs has a module of its own: `ShaderRays` for rays and s
 - ``SIMDGroupMatrix``
 - ``BFloat16``
 - ``PackedForm``
+- ``SmallFloats``
+- ``TinyFloats``
+- ``PackedRounding``
 
 ### Memory
 
@@ -95,12 +98,20 @@ What not every shader needs has a module of its own: `ShaderRays` for rays and s
 - ``Canvas``
 - ``MutableTexture``
 - ``Sampler``
+- ``RateMap``
 
 ### Control
 
 - ``Local``
 - ``Give``
 - ``Leave``
+
+### Slopes
+
+- ``withGradient(at:_:)``
+- ``withGradient(at:_:_:)``
+- ``withGradient(at:_:_:_:)``
+- ``withoutGradient(_:)``
 
 ### Together
 

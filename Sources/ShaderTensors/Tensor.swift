@@ -63,6 +63,14 @@ public struct TensorOf<Access: TensorAccess, T: HostNumber, let rank: Int>: Shad
         precondition(i.count <= rank, "there are fewer indices")
         return i.indices.dropFirst().reduce(i[0] * strides[0]) { $0 + i[$1] * strides[$1] }
     }
+    /// An index from which on there are `n` more, where there are at least as many.
+    fileprivate func upTo(_ i: uint, _ d: Int, _ n: Int) -> uint { Int(i.largest) <= least[d] - n ? i : min(i, shape[d] - uint(n)) }
+    /// Where `n` numbers of a row are, if it was made sure of that there are as many: see ``ifAtLeast(_:_:)``.
+    fileprivate func placeThere(_ i: [uint], _ n: Int) -> uint? {
+        guard i.count == rank, least.count == rank, least[rank - 1] >= n else { return nil }
+        return place(i.indices.map { upTo(i[$0], $0, $0 == rank - 1 ? n : 1) })
+    }
+    fileprivate func several<V: HostVector>(_ i: [uint]) -> Vector<V>? { placeThere(i, Int(V.shaderType.lanes)).map { memory.severalThere($0) } }
     /// All behind the first index.
     func part(_ i: uint) -> (Memory, [uint], [uint]) { (memory.from(i * strides[0]), Array(shape.dropFirst()), Array(strides.dropFirst())) }
     func row(_ i: [uint]) -> Memory { memory.from(place(i)).upTo(count: shape[rank - 1]) }
@@ -74,7 +82,7 @@ extension TensorOf where Access == TensorReading {
     /// Any of them, with as many indices as there are. An index that is too large leads to another number in its memory, never out of it: each number costs one comparison, however many indices it has.
     public subscript(at i: [uint]) -> Value<T> { precondition(i.count == rank, "a number has all indices"); return Reads<T>(memory: memory)[place(i)] }
     /// Several that lie in a row, from there on.
-    public subscript<V: HostVector>(at i: [uint], as type: Vector<V>.Type) -> Vector<V> where V.Scalar == T { Reads<T>(memory: memory)[place(i), as: type] }
+    public subscript<V: HostVector>(at i: [uint], as type: Vector<V>.Type) -> Vector<V> where V.Scalar == T { several(i) ?? Reads<T>(memory: memory)[place(i), as: type] }
 }
 extension TensorOf where Access == TensorReading, rank == 1 {
     public subscript(i: uint) -> Value<T> { self[at: [i]] }
@@ -106,8 +114,6 @@ extension TensorOf where T: HostFraction {
         func inside(_ t: Self) { body(t.place((0..<rank).map { t.upTo(i[$0], $0, size[$0]) })) }
         if zip(least, size).allSatisfy({ $0 >= $1 }) && least.count == rank { inside(self) } else { ifAtLeast(size, inside) }
     }
-    /// An index from which on there are `n` more.
-    private func upTo(_ i: uint, _ d: Int, _ n: Int) -> uint { Int(i.largest) <= least[d] - n ? i : min(i, shape[d] - uint(n)) }
     fileprivate func matrixThere(_ i: [uint], _ isTransposed: Bool) -> SIMDGroupMatrix<T> {
         @Local var m = SIMDGroupMatrix<T>()
         square(i) { m = memory.square($0, strides[rank - 2], isTransposed) }
@@ -149,8 +155,8 @@ extension TensorOf where Access == TensorSharing {
         nonmutating set { precondition(i.count == rank, "a number has all indices"); Shares<T>(memory: memory)[place(i)] = newValue }
     }
     public subscript<V: HostVector>(at i: [uint], as type: Vector<V>.Type) -> Vector<V> where V.Scalar == T {
-        get { Shares<T>(memory: memory)[place(i), as: type] }
-        nonmutating set { Shares<T>(memory: memory)[place(i), as: type] = newValue }
+        get { several(i) ?? Shares<T>(memory: memory)[place(i), as: type] }
+        nonmutating set { if let p = placeThere(i, Int(V.shaderType.lanes)) { memory.setSeveralThere(newValue, p) } else { Shares<T>(memory: memory)[place(i), as: type] = newValue } }
     }
 }
 extension TensorOf where Access == TensorSharing, T: HostAtomic {

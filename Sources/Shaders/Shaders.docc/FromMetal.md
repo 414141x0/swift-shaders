@@ -27,6 +27,8 @@ There are three answers. Most of it is here, often with the same name. Some of i
 | `visible_function_table` | ``Functions`` |
 | `tensor`, `cooperative_tensor` | `Tensor` in the module `ShaderTensors`, with the rank in its type |
 | `acceleration_structure`, `intersector`, `intersection_query` | `RayShape` and `RayScene` in the module `ShaderRays` |
+| `get_instance_acceleration_structure` … | `scene.shape(i)`: a shape by itself, as it was built |
+| `max_levels<n>` | `RaySceneOfScenes<n>`, where `n` is how many instances there are at most on the way to a shape, from 2 to 15 |
 | `command_buffer`, `render_command`, `compute_command` | `DrawList` and `DispatchList` in the module `ShaderCommands` |
 | `uniform<T>` | Not needed: what is the same for all threads is seen by itself |
 
@@ -59,14 +61,29 @@ Nobody has to say one. `groupRoom(_:count:)` is memory of a group, `tileRoom(_:c
 | In Metal's language | Here |
 | --- | --- |
 | Common, integer, relational, math, geometric and matrix functions | The same names, or a word of Swift where the name is none: `extract_bits` is ``bits(_:from:count:)``, `addsat` is ``addSaturated(_:_:)``, `mulhi` is ``multiplyHigh(_:_:)`` |
-| `precise::`, `-fno-fast-math` | `precisely { … }` around a part, or `precise: true` for a whole shader |
+| `-fmetal-math-mode=relaxed` | What a shader has if it says nothing: formulas may be put in another order, and ∞ and what isn't a number stay what they are |
+| `precise::`, `-fmetal-math-mode=safe` | `precisely { … }` around a part, or `precise: true` for a whole shader |
+| `-fmetal-math-mode=fast` | `assumingFinite { … }` around a part that never sees ∞ and never makes what isn't a number. We have seen no shader that gets quicker by it |
 | `simd_…`, `quad_…` | ``SIMDGroup`` and ``QuadGroup`` |
 | `threadgroup_barrier`, `simdgroup_barrier`, `atomic_thread_fence` | `barrier(_:ofSIMDGroup:)` and `fence(_:_:_:)` |
 | `sample`, `read`, `gather`, `sample_compare`, `write`, `calculate_clamped_lod` and the rest of textures, atomics in them and sparse ones | Members of the textures: `picture.sample(p, level: 2)`, `picture.beside(1, 0).sample(p)`, `sampleIfThere` |
+| `block_read` (4.1) | `picture.pair(p)` and `picture.pair(p, .down)`: two pixels that are beside or below each other |
+| `write` with a rounding mode (4.1) | `canvas.rounding(.nearest)`, and then as ever |
+| `write` of an `imageblock_slice` | `canvas.take(tile, at: p.corner) { $0.color }`: a whole tile into a texture |
+| `rasterization_rate_map_decoder` | ``RateMap``: `asDrawn(place)` and `inPicture(drawn)` |
 | `pack_…`, `unpack_…` | ``pack(_:_:)`` and ``unpack(_:_:as:)`` |
+| `metal_fp8_e4m3_format`, `metal_fp8_e5m2_format`, `metal_fp4_e2m1_format` (4.1) | The same two, with ``SmallFloats`` and ``TinyFloats``: `pack(x, .e4m3x4)`. Whole matrices of them are in swift-tensors |
 | `dfdx`, `discard_fragment` | `dfdx`, ``FragmentInputs/discard()`` |
 | `os_log` | ``note(_:)``, with values in the text as Swift has them |
 | Curves | `Curve` in `ShaderShapes` |
+
+### Slopes
+
+Metal's language has nothing like `withGradient(at:)`. It gives the value of a function and how much that changes with what the function is given, which is a part of the same shader:
+
+```swift
+let normal = normalize(withGradient(at: place) { distance(toShapesFrom: $0) }.gradient)
+```
 
 ### Performance primitives (chapter 7)
 
@@ -74,11 +91,7 @@ Nobody has to say one. `groupRoom(_:count:)` is memory of a group, `tileRoom(_:c
 
 ### What is missing
 
-- Ray tracing: getting the shape of an instance back from its scene (keep it in an array of your own). Tables of intersection functions are missing on purpose, as rays ask the shader itself. That costs one thing: a ray that asks can't see what moves. Triangles, curves and instances that move are seen by rays that don't ask.
-- Textures: reading a block at once (`block_read`, 4.1), how colours are rounded when they are written, and copying a whole tile into a texture from a kernel.
-- Numbers with 4 and 8 bits that have a fraction (4.1). Whole numbers of 2, 4 and 8 bits are in swift-tensors.
-- Decoding of variable rasterization rates.
-- The math mode `relaxed`, between fast and safe.
+- Tables of intersection functions, on purpose: rays ask the shader itself, also about what moves. Where the GPU can only call functions, the closure is taken out of the shader and becomes one.
 - Networks as Core ML packages, which the host runs on the GPU. They aren't shaders.
 
 And some things are here, but need a GPU of the Apple 10 family: a ``Sampler`` that takes the least or the largest, or that is shifted by levels, and ``OfCorners``.

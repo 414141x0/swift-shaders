@@ -54,11 +54,28 @@ struct Machine {
     }
 
     /// What is in each buffer afterwards. `instead` is another program that gets the same arguments.
-    @discardableResult func run(_ s: Shader, threads: MTLSize, group: MTLSize? = nil, report: (any MTLBuffer)? = nil, instead: (any MTLFunction)? = nil, _ given: [Argument]) throws -> [[UInt32]] { try run(s, on: device.makeComputePipelineState(function: instead ?? function(s)), threads: threads, group: group, report: report, given) }
-    @discardableResult func run(_ s: Shader, on pipeline: any MTLComputePipelineState, threads: MTLSize, group: MTLSize? = nil, report: (any MTLBuffer)? = nil, _ given: [Argument]) throws -> [[UInt32]] {
+    @discardableResult func run(_ s: Shader, threads: MTLSize, group: MTLSize? = nil, report: (any MTLBuffer)? = nil, instead: (any MTLFunction)? = nil, _ given: [Argument]) throws -> [[UInt32]] {
+        if let instead { return try run(s, on: device.makeComputePipelineState(function: instead), threads: threads, group: group, report: report, given) }
+        let (pipeline, called) = try pipeline(s)
+        return try run(s, on: pipeline, threads: threads, group: group, report: report, called: called, given)
+    }
+    /// A pipeline, and where the functions are that the GPU calls on the way of its rays.
+    func pipeline(_ s: Shader) throws -> (any MTLComputePipelineState, (any MTLBuffer)?) {
+        let parts = s.program.split(), d = MTLComputePipelineDescriptor(), bytes = AIR.library(parts)
+        let library = try device.makeLibrary(data: bytes.withUnsafeBytes { unsafe DispatchData(bytes: $0) }), all = try parts.map { try #require(library.makeFunction(name: $0.name)) }
+        d.computeFunction = all[0]
+        if all.count > 1 { let l = MTLLinkedFunctions(); l.functions = Array(all.dropFirst()); d.linkedFunctions = l }
+        let state = try device.makeComputePipelineState(descriptor: d, options: []).0
+        if all.count == 1 { return (state, nil) }
+        var numbers = [UInt64](repeating: 0, count: Meeting.mostPlaces)
+        for (p, f) in zip(parts, all).dropFirst() { numbers[try #require(p.meeting).place] = try #require(state.functionHandle(function: f)).gpuResourceID._impl }
+        return (state, numbers.withUnsafeBytes { unsafe device.makeBuffer(bytes: $0.baseAddress!, length: $0.count) })
+    }
+    @discardableResult func run(_ s: Shader, on pipeline: any MTLComputePipelineState, threads: MTLSize, group: MTLSize? = nil, report: (any MTLBuffer)? = nil, called: (any MTLBuffer)? = nil, _ given: [Argument]) throws -> [[UInt32]] {
         let (bytes, buffers, textures, others) = arguments(s.program, given)
         let commands = queue.makeCommandBuffer()!, encoder = commands.makeComputeCommandEncoder()!
         if let report { encoder.setBuffer(report, offset: 0, index: 1) }
+        if let called { encoder.setBuffer(called, offset: 0, index: 2) }
         encoder.setComputePipelineState(pipeline)
         if !bytes.isEmpty { unsafe encoder.setBytes(bytes, length: bytes.count, index: 0) }
         for b in buffers { encoder.useResource(b, usage: [.read, .write]) }

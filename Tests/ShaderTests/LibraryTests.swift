@@ -173,6 +173,19 @@ import Testing
             t("as_type<ulong>(float2(float(x), float(long(y))))") { x, y, _ in ulong(uint(bitsOf: float(x))) | ulong(uint(bitsOf: float(long(y)))) << 32 }
         }
     }
+    /// The M4 counts too many of them if the same number is compared, and is only asked about 32 bits.
+    @Test func onesOfFewBits() throws {
+        let numbers = Self.numbers(256) { $0 }
+        func counts<S: HostInteger & FixedWidthInteger>(_ type: S.Type) throws {
+            let s = Shader.kernel("ones") { p in
+                let from = p.reads(uint.self), to = p.writes(uint.self, each: 2), a = Value<S>(from[p.index]), b = Value<S>(from[p.index ^ 1])
+                to[p.own, 0] = uint(popcount(a)); to[p.own, 1] = uint(select(a < b, b, a))
+            }
+            let out = try Machine.shared.run(s, threads: numbers.count, [.buffer(numbers), .buffer([UInt32](repeating: 0, count: 2 * numbers.count))])[1]
+            #expect(numbers.indices.allSatisfy { out[2 * $0] == UInt32(S(truncatingIfNeeded: numbers[$0]).nonzeroBitCount) }, "\(S.self)")
+        }
+        try counts(Int8.self); try counts(UInt8.self); try counts(Int16.self); try counts(UInt16.self); try counts(Int32.self); try counts(UInt64.self)
+    }
     @Test func packing() throws {
         let numbers = Self.numbers(600) { (Float($0 % 20001) / 8000 - 1.25).bitPattern }
         try rows("packs", float4.self, "float4", numbers, words: 4, isSame: ==) { t in

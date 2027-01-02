@@ -21,6 +21,8 @@ struct Lowering {
     var ways: [Int: [Value]] = [:]
     /// All that came of a look at a texture, not only what was seen, by the number of the instruction.
     var answers: [Int: Value] = [:]
+    /// The second one of two pixels that an instruction reads.
+    var others: [Int: Value] = [:]
     /// How freely numbers with a fraction may be computed here: in any order, and with fused and approximate operations, but what isn't a number stays so.
     var flags = 0, isPrecise = false
 
@@ -51,8 +53,10 @@ struct Lowering {
             let x = program.instructions[i]
             if x.op == .phi { phis.append((body.records.count, i)); values[i] = make(16, []); continue }
             if x.type == .nothing && !x.hasEffect { continue }
-            isPrecise = program.isPrecise || x.isPrecise
-            flags = isPrecise ? 0 : 0b1111_1000
+            let math = program.isPrecise ? .precise : x.math
+            isPrecise = math == .precise
+            // From the lowest: an old one for all, no NaN, no ∞, no sign of zero, reciprocals, contraction, approximations, another order.
+            flags = switch math { case .precise: 0; case .relaxed: 0b1111_1000; case .finite: 0b1111_1110 }
             values[i] = lower(x, i, &m)
         }
         for p in phis {
@@ -147,7 +151,10 @@ struct Lowering {
         case .store where i.x == 1:
             let t = type(i.b)
             return call(m.declared(key(i, type(i.a)) | 1 << 40, .changes, m.type(.nothing), [m.type(t), m.type(type(i.a))]) { "air.store.device_coherent" + Lowering.coherent(t) }, [value(i.b, &m), value(i.a, &m)], makesValue: false)
-        case .store: store(value(i.b, &m), type(i.b), at: value(i.a, &m), alignment: Int(i.y)); return values[0]
+        case .store:
+            let t = type(i.b), p = value(i.a, &m)
+            store(value(i.b, &m), t, at: t.form == .number ? p : cast(11, p, m.pointer(to: m.type(t), type(i.a).space)), alignment: Int(i.y))
+            return values[0]
         case .atomic: return atomic(i, &m)
         case .room:
             let whole = m.array(of: m.type(t.pointee), Int(i.x)), v = room(whole, alignment: t.pointee.byteCount, &m)
@@ -160,7 +167,14 @@ struct Lowering {
             let (g, whole) = m.table(program.tables[Int(i.x)], name: program.name + ".table.\(i.x)")
             return address(whole, g, [m.wide(0), m.wide(0)])
         case .arguments: return program.fields.isEmpty ? values[0] : cast(11, signature.value(.arguments), m.type(t))
-        case .input: if case .ofTile(let n) = program.inputs[Int(i.x)].0 { return kept[n] } else { return signature.value(.input(Int(i.x))) }
+        case .input:
+            let given = signature.value(.input(Int(i.x)))
+            return switch program.inputs[Int(i.x)].0 {
+            case .ofTile(let n): kept[n]
+            case .ofRay(.load): cast(11, given, m.type(t))
+            case .ofRay(.toObject), .ofRay(.toWorld): address(m.array(of: m.type(t.pointee), 4), given, [m.wide(0), m.wide(0)])
+            default: given
+            }
         case .handle: return handle(i, &m)
         case .payload: return cast(11, signature.value(.payload), m.type(t))
         case .setMesh: return setMesh(i, &m)
@@ -170,15 +184,17 @@ struct Lowering {
             // The lowest bit says that something was missing.
             let misses = cast(0, answers[i.a.index].map { field($0, 1) } ?? m.zero(ValueType(.uint8)), m.type(.bool))
             return binary(12, misses, m.flag(true))
+        case .otherPixel: return others[i.a.index] ?? values[0]
         case .command: return command(i, &m)
         case .note: return note(i, &m)
-        case .readTexture, .writeTexture: return pixel(i, &m)
+        case .readTexture, .writeTexture: return pixel(i, number, &m)
         case .textureFact: return fact(i, &m)
         case .textureAtomic: return textureAtomic(i, &m)
         case .textureFence: return call(m.declared(key(i, type(i.a)), .changes, m.type(.nothing), [m.type(type(i.a))]) { "air.fence_" + type(i.a).shape.name }, [value(i.a, &m)], makesValue: false)
-        case .trace, .search, .step, .answer, .rayFact, .sceneCount: return ray(i, number, &m)
+        case .trace, .search, .step, .answer, .rayFact, .sceneCount, .sceneShape: return ray(i, number, &m)
         case .invoke: return invoke(i, &m)
         case .tilePixel, .readTarget, .writeTarget: return tile(i, &m)
+        case .copyTile: return copyTile(i, &m)
         case .interpolate: return interpolate(i, &m)
         case .fence:
             let u = m.type(.uint), f = m.declared(key(i, .nothing), .changes, m.type(.nothing), [u, u, u]) { "air.atomic.fence" }
@@ -252,7 +268,7 @@ struct Lowering {
             let p = address(m.array(of: type, f.count), parameter, [m.wide(0), cast(1, value(i.a, &m), wide)])
             return make(20, [.back(p), .number(type), .number(4), .number(0)])
         }
-        let byte = ValueType(.uint8), all = cast(11, signature.value(.arguments), m.type(.pointer(to: byte, in: .constant)))
+        let byte = ValueType(.uint8), all = i.c == .none ? cast(11, signature.value(.arguments), m.type(.pointer(to: byte, in: .constant))) : value(i.c, &m)
         var place = m.wide(f.offset)
         if i.a != .none { place = binary(0, place, binary(2, cast(1, value(i.a, &m), wide), m.wide(8))) }
         return load(f.type, cast(11, address(m.type(byte), all, [place]), m.pointer(to: type, .constant)), &m)

@@ -8,7 +8,7 @@ extension Program {
         k.add(UInt64(stage.rawValue) | UInt64(truncatingIfNeeded: group) << 8 | (isPrecise ? 1 << 32 : 0), UInt64(truncatingIfNeeded: blockCount))
         for i in instructions.indices {
             let n = instructions[i]
-            k.add(UInt64(n.op.rawValue) | UInt64(n.function.rawValue) << 8 | (n.isPrecise ? 1 << 16 : 0) | UInt64(n.type.bits) << 32, UInt64(UInt32(bitPattern: n.a.rawValue)) | UInt64(UInt32(bitPattern: n.b.rawValue)) << 32)
+            k.add(UInt64(n.op.rawValue) | UInt64(n.function.rawValue) << 8 | UInt64(n.math.rawValue) << 16 | UInt64(n.type.bits) << 32, UInt64(UInt32(bitPattern: n.a.rawValue)) | UInt64(UInt32(bitPattern: n.b.rawValue)) << 32)
             k.add(UInt64(UInt32(bitPattern: n.c.rawValue)), UInt64(UInt32(bitPattern: n.x)) | UInt64(UInt32(bitPattern: n.y)) << 32)
         }
         for o in operands { k.add(UInt64(UInt32(bitPattern: o.rawValue)), 1) }
@@ -21,7 +21,7 @@ extension Program {
     public func isSame(as o: Program) -> Bool {
         stage == o.stage && group == o.group && isPrecise == o.isPrecise && instructions == o.instructions && operands == o.operands && constants == o.constants
             && Self.same(inputs, o.inputs) && Self.same(outputs, o.outputs) && fields == o.fields && tables == o.tables && Self.same(texts, o.texts)
-            && argumentBytes == o.argumentBytes && mesh == o.mesh && payloadBytes == o.payloadBytes && mostMeshGroups == o.mostMeshGroups && tile == o.tile
+            && argumentBytes == o.argumentBytes && mesh == o.mesh && meeting == o.meeting && payloadBytes == o.payloadBytes && mostMeshGroups == o.mostMeshGroups && tile == o.tile
             && tileRooms == o.tileRooms && tileTargets == o.tileTargets && isInvariant == o.isInvariant && testsFirst == o.testsFirst && isOrdered == o.isOrdered
     }
     private static func same<T: Equatable>(_ a: [(T, ValueType)], _ b: [(T, ValueType)]) -> Bool {
