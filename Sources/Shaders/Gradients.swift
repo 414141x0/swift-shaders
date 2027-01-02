@@ -11,7 +11,8 @@ import ShaderIR
 ///
 /// If the function gives a vector, it is the sum of its lanes that counts. At a corner, such as that of `max(x, 0)` at 0, it is the slope of one of the sides.
 ///
-/// It goes through everything that is done with fractions, and through `select`. It can't go through an `If` or a loop inside of the function, nor through textures, and the shader
+/// It goes through everything that is done with fractions, through `select`, and through each `If` and each loop, however often that goes round. Those are done once more, and for every number
+/// that comes in from outside something is added to each of their steps: so it is best if few do. It can't go through what changes memory in there, nor through textures, and the shader
 /// isn't made then. What is read from memory counts as a constant.
 public func withGradient<X: FractionValue, Y: FractionValue>(at x: X, _ body: (X) -> Y) -> (value: Y, gradient: X) {
     let x = x.node.independent, y = body(X(node: x))
@@ -27,6 +28,28 @@ public func withGradient<A: FractionValue, B: FractionValue, C: FractionValue, Y
 }
 /// The same value, which counts as a constant for whoever asks for a gradient: because it is meant to be one, or because what would come of it is zero in the end.
 public func withoutGradient<V: FractionValue>(_ x: V) -> V { x.node.isKnown ? x : V(node: Recording.add(.reinterpret, V.shaderType, x.node, x: 1)) }
+
+/// A value whose way back you say yourself: because you know a shorter one, or one that doesn't overflow, or because you want another slope than it has.
+///
+///     let p = 1 / (1 + exp(-x))
+///     withGradient(of: log(1 + exp(x)), to: x) { $0 * p }                         // no ∞ divided by ∞ where x is large
+///     withGradient(of: round(x), to: x) { $0 }                                    // as if it hadn't been rounded
+///     withGradient(of: x, to: x) { clamp($0, -1, 1) }                             // the same value, and never a large slope
+///
+/// - Parameters:
+///   - y: The value. How it was made doesn't matter for the gradient any more.
+///   - x: What it is to count as made of.
+///   - back: Is given how much the end changes with `y`, and says how much it changes with `x`. Slopes have the lanes of the value, and are always `float`s. It may use all values that
+///     are there where `y` is.
+public func withGradient<X: FractionValue, Y: FractionValue>(of y: Y, to x: X, _ back: @escaping @Sendable (_ slope: Y.Slope) -> X.Slope) -> Y {
+    Y(node: Recording.node(y.node, to: [x.node]) { [back(Y.Slope(node: $0)).node] })
+}
+public func withGradient<A: FractionValue, B: FractionValue, Y: FractionValue>(of y: Y, to a: A, _ b: B, _ back: @escaping @Sendable (_ slope: Y.Slope) -> (A.Slope, B.Slope)) -> Y {
+    Y(node: Recording.node(y.node, to: [a.node, b.node]) { let all = back(Y.Slope(node: $0)); return [all.0.node, all.1.node] })
+}
+public func withGradient<A: FractionValue, B: FractionValue, C: FractionValue, Y: FractionValue>(of y: Y, to a: A, _ b: B, _ c: C, _ back: @escaping @Sendable (_ slope: Y.Slope) -> (A.Slope, B.Slope, C.Slope)) -> Y {
+    Y(node: Recording.node(y.node, to: [a.node, b.node, c.node]) { let all = back(Y.Slope(node: $0)); return [all.0.node, all.1.node, all.2.node] })
+}
 
 extension FractionValue {
     fileprivate init(slope n: Node?) { self.init(node: n.map { $0.converted(to: Self.shaderType.scalar) } ?? Self().node) }
@@ -50,10 +73,11 @@ extension Node {
     }
 }
 
-private func resolved(_ r: Ref) -> Ref { Recording.with { $0.resolved(r) } }
-/// An operand as it is, and as a `float`.
-private func node(_ r: Ref) -> Node { Recording.node(of: resolved(r)) }
-private func value(_ r: Ref) -> Node { node(r).converted(to: .float) }
+func resolved(_ r: Ref) -> Ref { Recording.with { $0.resolved(r) } }
+func instruction(_ n: Int) -> Instruction { Recording.with { $0.program.instructions[n] } }
+func fail(_ what: String) -> Never { preconditionFailure("a gradient can't go through " + what) }
+
+// MARK: - From the end to the beginning
 
 /// The steps from some values to one that was made of them, backwards.
 private struct WayBack {
@@ -62,143 +86,136 @@ private struct WayBack {
     private let first: Int, end: Node, others: [Node]
     /// Which steps are made of the values, and which are one of them, and how much the end changes with each.
     private var parts: [Part], slopes: [Node?]
+    /// Pieces with branches and loops on the way. One can't go through them from their end, as nobody knows any more which way it was.
+    private var pieces: [Range<Int>]
 
     init(from y: Node, to others: [Node], _ first: Int) {
         self.first = first; end = y; self.others = others
-        let count = max(y.ref.index - first + 1, 1)
+        let pieces = Recording.with { $0.pieces(endingAfter: first) }.filter { $0.lowerBound <= y.ref.index }
+        // The end may be in one of them, if it goes through there in any case.
+        let count = max(y.ref.index, pieces.last.map { $0.upperBound } ?? 0) - first + 1
         slopes = [Node?](repeating: nil, count: count)
+        let ways = Recording.ways
         parts = Recording.with { r in
-            var all = [Part](repeating: .no, count: count)
+            var all = [Part](repeating: .no, count: count), isSure = false
             for o in others where !o.isKnown && o.ref.index - first < count { all[o.ref.index - first] = .one }
-            for n in 0..<count where all[n] == .no {
-                let i = r.program.instructions[first + n]
-                func isPart(_ ref: Ref) -> Bool { let ref = r.resolved(ref); return ref.isInstruction && ref.index >= first && ref.index < first + n && all[ref.index - first] != .no }
-                // Whole numbers made of fractions are as good as constants, as long as they aren't their bits.
-                guard i.type.form == .number, i.type.scalar.isFloat || [.reinterpret, .and, .or, .xor].contains(i.op), !(i.op == .reinterpret && i.x == 1) else { continue }
-                if isPart(i.a) || isPart(i.b) || i.op != .select && isPart(i.c) || i.op.takesMany && stride(from: Int(i.x), to: Int(i.x + i.y), by: i.op == .phi ? 2 : 1).contains(where: { isPart(r.program.operands[$0]) }) { all[n] = .yes }
+            while !isSure {
+                // What a loop begins with may be made of what comes later.
+                isSure = true
+                for n in 0..<count where all[n] == .no {
+                    let i = r.program.instructions[first + n]
+                    func isPart(_ ref: Ref) -> Bool { let ref = r.resolved(ref); return ref.isInstruction && ref.index >= first && ref.index < first + count && all[ref.index - first] != .no }
+                    // Whole numbers made of fractions are as good as constants, as long as they aren't their bits.
+                    guard i.type.form == .number, i.type.scalar.isFloat || [.reinterpret, .and, .or, .xor].contains(i.op), !(i.op == .reinterpret && i.x == 1) else { continue }
+                    let isMade = i.isOwn ? ways[Int(i.y)].to.contains { isPart($0.ref) }
+                        : isPart(i.a) || isPart(i.b) || i.op != .select && isPart(i.c) || i.op.takesMany && stride(from: Int(i.x), to: Int(i.x + i.y), by: i.op == .phi ? 2 : 1).contains(where: { isPart(r.program.operands[$0]) })
+                    if isMade { all[n] = .yes; if !pieces.isEmpty { isSure = false } }
+                }
             }
             return all
         }
+        self.pieces = pieces
     }
 
     mutating func gone(_ share: Node) -> [Node?] {
-        if parts[slopes.count - 1] != .no, end.ref.index == first + slopes.count - 1 { slopes[slopes.count - 1] = share }
-        for n in slopes.indices.reversed() where parts[n] == .yes { if let g = slopes[n] { slopes[n] = nil; back(through: first + n, g) } }
+        for o in others where !o.isKnown && pieces.contains(where: { $0.contains(o.ref.index) }) { fail("what was read or made in an `If` or a loop: do it before, or use a `for` of Swift") }
+        if parts[end.ref.index - first] != .no { slopes[end.ref.index - first] = share }
+        var n = slopes.count - 1
+        while n >= 0 {
+            if let piece = pieces.last, piece.upperBound > first + n {
+                pieces.removeLast()
+                go(through: piece)
+                n = piece.lowerBound - first - 1
+                continue
+            }
+            if parts[n] == .yes, let g = slopes[n] {
+                let i = instruction(first + n)
+                // It belongs to the piece before it.
+                if i.op == .phi { if !isBehindPiece(first + n) { fail("a loop that isn't over") } } else { slopes[n] = nil; for s in Step(first + n).shares(of: g, isPart) { give(s.to, s.slope) } }
+            }
+            n -= 1
+        }
         return others.map { $0.isKnown || $0.ref.index - first >= slopes.count ? nil : slopes[$0.ref.index - first] }
     }
-
-    // MARK: What belongs to an operand
-
-    private func isPart(_ r: Ref) -> Bool { let r = resolved(r); return r.isInstruction && r.index >= first && r.index - first < parts.count && parts[r.index - first] != .no }
-    private mutating func give(_ r: Ref, _ slope: @autoclosure () -> Node) {
-        guard isPart(r) else { return }
-        let n = resolved(r).index - first, new = slope()
-        slopes[n] = slopes[n].map { $0 + new } ?? new
+    private func isPart(_ r: Ref) -> Bool { r.isInstruction && r.index >= first && r.index - first < parts.count && parts[r.index - first] != .no }
+    private mutating func give(_ r: Ref, _ slope: Node) { slopes[r.index - first] = slopes[r.index - first].map { $0 + slope } ?? slope }
+    /// Whether the block of an instruction is where the ways of a piece meet again.
+    private func isBehindPiece(_ n: Int) -> Bool {
+        guard let piece = pieces.last else { return false }
+        return Recording.with { r in (piece.upperBound...n).allSatisfy { $0 == piece.upperBound ? r.program.instructions[$0].op == .block : r.program.instructions[$0].op == .phi } }
     }
 
-    /// Passes on what step `n` is worth. `g` is how much the end changes with it.
-    private mutating func back(through n: Int, _ g: Node) {
-        let i = Recording.with { $0.program.instructions[n] }, t = g.type, zero = Node(every: t, 0)
-        /// What `select` gives: one of two where a condition is so.
-        func select(_ c: Node, _ a: Node, _ b: Node) -> Node { Recording.add(.select, a.type, a, b, c) }
-        func call(_ f: Function, _ a: Node, _ b: Node = .none) -> Node { Recording.add(.call, a.type, a, b, function: f) }
-        func number(_ x: Double, _ t: ValueType = t) -> Node { Node(every: t, UInt64(Float(x).bitPattern)) }
-        func squared(_ x: Node) -> Node { x * x }
-        var result: Node { node(Ref(instruction: n)).converted(to: .float) }
+    // MARK: Through branches and loops
 
-        switch i.op {
-        case .add: give(i.a, g); give(i.b, g)
-        case .subtract: give(i.a, g); give(i.b, -g)
-        case .multiply: give(i.a, g * value(i.b)); give(i.b, g * value(i.a))
-        case .divide: give(i.a, g / value(i.b)); give(i.b, -(g * result / value(i.b)))
-        case .remainder: give(i.a, g); give(i.b, -(g * call(.trunc, value(i.a) / value(i.b))))
-        case .select: give(i.a, select(node(i.c), g, zero)); give(i.b, select(node(i.c), zero, g))
-        case .convert: give(i.a, g)
-        case .reinterpret where node(i.a).type.scalar.isFloat: give(i.a, g)
-        case .splat: give(i.a, Recording.add(.call, t.lane, g, number(1), function: .dot))
-        case .extract: give(i.a, Recording.add(.insert, node(i.a).type.with(.float), Node(every: node(i.a).type.with(.float), 0), g, x: Int(i.x)))
-        case .insert: give(i.a, Recording.add(.insert, t, g, number(0, t.lane), x: Int(i.x))); give(i.b, Recording.add(.extract, t.lane, g, x: Int(i.x)))
-        case .shuffle:
-            for (source, r) in [i.a, i.b].enumerated() where isPart(r) {
-                let whole = node(r).type.with(.float)
-                var all = Node(every: whole, 0), sums = [Node?](repeating: nil, count: Int(whole.lanes))
-                for lane in 0..<Int(t.lanes) {
-                    let from = Int(i.x) >> (4 * lane) & 15
-                    guard from >> 3 == source else { continue }
-                    let part = Recording.add(.extract, t.lane, g, x: lane)
-                    sums[from & 7] = sums[from & 7].map { $0 + part } ?? part
+    /// Goes through a piece from its beginning, for each number that comes in from before it. Everything is done once more, and beside each value there is how much that changes with the number.
+    private mutating func go(through piece: Range<Int>) {
+        var copy = Recording.with { $0.copy(of: piece) }
+        let all = copy.piece.lowerBound..<min(copy.piece.upperBound, first + slopes.count), ends = all.filter { slopes[$0 - first] != nil }
+        if ends.isEmpty { return }
+        /// What a value is made of, as far as slopes go.
+        func sources(_ i: Instruction) -> [Ref] {
+            (i.op == .phi ? values(comingTo: i) : Step.sources(i)).filter(isPart)
+        }
+        var begins: [Ref] = []
+        for n in all where parts[n - first] != .no { for r in sources(instruction(n)) where r.index < all.lowerBound && !begins.contains(r) { begins.append(r) } }
+        var ways = begins.flatMap { r in (0..<Int(Recording.node(of: r).type.lanes)).map { Ahead(from: r, lane: $0, count: all.count) } }
+        // First who depends on what: a loop begins with what comes later.
+        for w in ways.indices {
+            var isSure = false
+            while !isSure {
+                isSure = true
+                for n in all where parts[n - first] != .no && !ways[w].isMade[n - all.lowerBound] {
+                    if sources(instruction(n)).contains(where: { $0 == ways[w].from || $0.index >= all.lowerBound && ways[w].isMade[$0.index - all.lowerBound] }) { ways[w].isMade[n - all.lowerBound] = true; isSure = false }
                 }
-                for (lane, sum) in sums.enumerated() { if let sum { all = Recording.add(.insert, whole, all, sum, x: lane) } }
-                give(r, all)
             }
-        case .load:
-            // The cosine, which the sine has left there.
-            let sine = resolved(i.b), from = Recording.with { sine.isInstruction ? $0.program.instructions[sine.index] : nil }
-            guard let from, from.op == .call, from.function == .sincos else { fail("memory") }
-            give(from.a, -(g * value(sine)))
-        case .call:
-            switch i.function {
-            case .sin, .sincos: give(i.a, g * call(.cos, value(i.a)))
-            case .cos: give(i.a, -(g * call(.sin, value(i.a))))
-            case .tan: give(i.a, g * (number(1) + squared(result)))
-            case .asin: give(i.a, g * call(.rsqrt, number(1) - squared(value(i.a))))
-            case .acos: give(i.a, -(g * call(.rsqrt, number(1) - squared(value(i.a)))))
-            case .atan: give(i.a, g / (number(1) + squared(value(i.a))))
-            case .atan2:
-                let y = value(i.a), x = value(i.b), part = g / (squared(y) + squared(x))
-                give(i.a, part * x); give(i.b, -(part * y))
-            case .sinh: give(i.a, g * call(.cosh, value(i.a)))
-            case .cosh: give(i.a, g * call(.sinh, value(i.a)))
-            case .tanh: give(i.a, g * (number(1) - squared(result)))
-            case .asinh: give(i.a, g * call(.rsqrt, squared(value(i.a)) + number(1)))
-            case .acosh: give(i.a, g * call(.rsqrt, squared(value(i.a)) - number(1)))
-            case .atanh: give(i.a, g / (number(1) - squared(value(i.a))))
-            case .sinpi: give(i.a, g * number(.pi) * call(.cospi, value(i.a)))
-            case .cospi: give(i.a, -(g * number(.pi) * call(.sinpi, value(i.a))))
-            case .tanpi: give(i.a, g * number(.pi) * (number(1) + squared(result)))
-            case .exp: give(i.a, g * result)
-            case .exp2: give(i.a, g * result * number(0.693_147_180_559_945_3))
-            case .exp10: give(i.a, g * result * number(2.302_585_092_994_045_7))
-            case .log: give(i.a, g / value(i.a))
-            case .log2: give(i.a, g / (value(i.a) * number(0.693_147_180_559_945_3)))
-            case .log10: give(i.a, g / (value(i.a) * number(2.302_585_092_994_045_7)))
-            case .pow, .powr:
-                let x = value(i.a), y = value(i.b)
-                give(i.a, g * y * call(i.function, x, y - number(1)))
-                give(i.b, { let isAbove = Recording.add(.less, ValueType(.bool, Int(t.lanes)), zero, x); return select(isAbove, g * result * call(.log, select(isAbove, x, number(1))), zero) }())
-            case .sqrt: give(i.a, g * number(0.5) / result)
-            case .rsqrt: give(i.a, g * number(-0.5) * result * squared(result))
-            case .floor, .ceil, .round, .rint, .trunc, .sign: break
-            case .fract, .nextafter: give(i.a, g)
-            case .fmod: give(i.a, g); give(i.b, -(g * call(.trunc, value(i.a) / value(i.b))))
-            case .abs: give(i.a, g * call(.sign, value(i.a)))
-            case .min, .max:
-                let (a, b) = (node(i.a), node(i.b)), isFirst = Recording.add(.less, ValueType(.bool, Int(t.lanes)), i.function == .min ? a : b, i.function == .min ? b : a)
-                give(i.a, select(isFirst, g, zero)); give(i.b, select(isFirst, zero, g))
-            case .clamp, .saturate:
-                let x = node(i.a), isClamp = i.function == .clamp, flags = ValueType(.bool, Int(t.lanes)), one = Node(every: x.type, x.type.scalar.bits(of: 1))
-                let isBelow = Recording.add(.less, flags, x, isClamp ? node(i.b) : Node(every: x.type, 0)), isAbove = Recording.add(.less, flags, isClamp ? node(i.c) : one, x)
-                give(i.a, select(isBelow, zero, select(isAbove, zero, g)))
-                if isClamp { give(i.b, select(isBelow, g, zero)); give(i.c, select(isAbove, g, zero)) }
-            case .min3, .max3, .median3:
-                let y = node(Ref(instruction: n)), flags = ValueType(.bool, Int(t.lanes)), isA = Recording.add(.equal, flags, node(i.a), y), isB = Recording.add(.equal, flags, node(i.b), y)
-                give(i.a, select(isA, g, zero)); give(i.b, select(isA, zero, select(isB, g, zero))); give(i.c, select(isA, zero, select(isB, zero, g)))
-            case .ldexp: give(i.a, call(.ldexp, g, node(i.b)))
-            case .fma: give(i.a, g * value(i.b)); give(i.b, g * value(i.a)); give(i.c, g)
-            case .mix: give(i.a, g * (number(1) - value(i.c))); give(i.b, g * value(i.c)); give(i.c, g * (value(i.b) - value(i.a)))
-            case .dot:
-                let all = Recording.add(.splat, node(i.a).type.with(.float), g)
-                give(i.a, all * value(i.b)); give(i.b, all * value(i.a))
-            default: fail("a function that it doesn't know (\(i.function.rawValue))")
+        }
+        for n in all {
+            if !Recording.with({ $0.copy(n, &copy) }) { fail("an `If` or a loop that changes memory") }
+            let i = instruction(n), t = i.type.with(.float)
+            for w in ways.indices where ways[w].isMade[n - all.lowerBound] {
+                let way = ways[w]
+                func slope(_ r: Ref) -> Node? { way.slope(r, all.lowerBound) }
+                ways[w].slopes[n - all.lowerBound] = i.op == .phi ? Recording.node(t) { [copy] in $0.phi(t, like: n, copy) } : Step(n).change(now: { copy.now($0) }, slope)
             }
-        case .phi: fail("an `If` or a loop: choose with `select`")
-        case .reinterpret: fail("the bits of a number")
-        default: fail("something that isn't arithmetic (\(i.op.rawValue))")
+        }
+        Recording.with { [copy] in $0.end(copy) }
+        for way in ways {
+            for n in all where way.isMade[n - all.lowerBound] && instruction(n).op == .phi {
+                guard let p = way.slopes[n - all.lowerBound] else { continue }
+                let given = values(comingTo: instruction(n)).map { way.slope($0, all.lowerBound) ?? Node(every: p.type, 0) }
+                Recording.with { r in let refs = given.map { $0.isKnown ? r.constant(Constant($0.type, $0.bits)) : $0.ref }; r.complete(p.ref, with: refs) }
+            }
+        }
+        // How much the end changes with each of the numbers is what it changes with all that comes out.
+        var sums = [Node?](repeating: nil, count: ways.count)
+        for n in ends {
+            guard let g = slopes[n - first] else { continue }
+            slopes[n - first] = nil
+            for (w, way) in ways.enumerated() {
+                guard let s = way.slopes[n - all.lowerBound] else { continue }
+                if !s.isKnown { Recording.with { $0.keep(s.ref) } }
+                let part = s.type.lanes == 1 ? g * s : Recording.add(.call, s.type.lane, g, s, function: .dot)
+                sums[w] = sums[w].map { $0 + part } ?? part
+            }
+        }
+        for r in begins {
+            let mine = ways.indices.filter { ways[$0].from == r }
+            if mine.contains(where: { sums[$0] != nil }) { give(r, Node(floats: mine.map { sums[$0].map { float(node: $0) } ?? 0 })) }
         }
     }
-    private func fail(_ what: String) -> Never { preconditionFailure("a gradient can't go back through " + what) }
+    /// What a value is on each way that leads to it.
+    private func values(comingTo i: Instruction) -> [Ref] { Recording.with { r in stride(from: Int(i.x), to: Int(i.x + i.y), by: 2).map { r.resolved(r.program.operands[$0]) } } }
+    /// One number that comes into a piece, and how much everything in there changes with it.
+    private struct Ahead {
+        let from: Ref, lane: Int
+        var isMade: [Bool], slopes: [Node?]
+        init(from r: Ref, lane: Int, count: Int) { from = r; self.lane = lane; isMade = [Bool](repeating: false, count: count); slopes = [Node?](repeating: nil, count: count) }
+        func slope(_ r: Ref, _ start: Int) -> Node? {
+            if r == from { var bits = SIMD4<UInt64>.zero; bits[lane] = UInt64(Float(1).bitPattern); return Node(known: Recording.node(of: r).type.with(.float), bits) }
+            return r.isInstruction && r.index >= start ? slopes[r.index - start] : nil
+        }
+    }
 }
-
 extension Node {
     /// Each of its lanes as a `float`, and `float`s as the lanes of one value.
     public var floats: [float] { let x = converted(to: .float); return type.lanes == 1 ? [float(node: x)] : (0..<Int(type.lanes)).map { float(.extract, x, x: $0) } }
@@ -207,22 +224,4 @@ extension Node {
         let t = ValueType(.float, lanes.count)
         self = lanes.count == 1 ? lanes[0].node : lanes.enumerated().reduce(Node(every: t, 0)) { Recording.add(.insert, t, $0, $1.element.node, x: $1.offset) }
     }
-}
-extension Scalar {
-    /// The bits of a small number.
-    fileprivate func bits(of x: Double) -> UInt64 {
-        switch self { case .half: UInt64(Float16(x).bitPattern); case .bfloat: UInt64(BFloat16(Float(x)).bitPattern); default: UInt64(Float(x).bitPattern) }
-    }
-}
-extension Node {
-    fileprivate func converted(to scalar: Scalar) -> Node { type.scalar == scalar ? self : Recording.add(.convert, type.with(scalar), self) }
-    /// Whether it is this number in all lanes.
-    private func isKnown(_ x: Float) -> Bool { isKnown && (0..<Int(type.lanes)).allSatisfy { bits[$0] == UInt64(x.bitPattern) } }
-
-    // What slopes are made of.
-    fileprivate static func + (a: Node, b: Node) -> Node { Recording.add(.add, a.type, a, b) }
-    fileprivate static func - (a: Node, b: Node) -> Node { Recording.add(.subtract, a.type, a, b) }
-    fileprivate static func * (a: Node, b: Node) -> Node { a.isKnown(1) ? b : b.isKnown(1) ? a : Recording.add(.multiply, a.type, a, b) }
-    fileprivate static func / (a: Node, b: Node) -> Node { Recording.add(.divide, a.type, a, b) }
-    fileprivate static prefix func - (a: Node) -> Node { a * Node(every: a.type, UInt64(Float(-1).bitPattern)) }
 }

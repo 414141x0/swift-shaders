@@ -111,7 +111,11 @@ What not every shader needs has a module of its own: `ShaderRays` for rays and s
 - ``withGradient(at:_:)``
 - ``withGradient(at:_:_:)``
 - ``withGradient(at:_:_:_:)``
+- ``withGradient(of:to:_:)``
+- ``withGradient(of:to:_:_:)``
+- ``withGradient(of:to:_:_:_:)``
 - ``withoutGradient(_:)``
+- ``Shader/following(_:)``
 
 ### Together
 

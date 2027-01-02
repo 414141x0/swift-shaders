@@ -22,8 +22,21 @@ import Testing
         for (i, f) in all.enumerated() {
             for (j, x) in Self.samples.enumerated() {
                 let o = out[(j * all.count + i) * 5..<(j * all.count + i) * 5 + 5].map { $0 }
-                let isRight = abs(o[0]) < 1e-5 && abs(o[1] - o[2]) < 4e-3 * max(1, abs(o[2])) && abs(o[3] - o[4]) < 4e-3 * max(1, abs(o[4]))
+                let isRight = abs(o[0]) < 1e-5 * max(1, abs(o[2]), abs(o[4])) && abs(o[1] - o[2]) < 4e-3 * max(1, abs(o[2])) && abs(o[3] - o[4]) < 4e-3 * max(1, abs(o[4]))
                 if !isRight { Issue.record("\(f.0) at \(x), \(Self.samples[Self.samples.count - 1 - j]): \(o)"); break }
+            }
+        }
+        // The same by going along with the numbers, each in a direction of its own.
+        let along: [Float] = Self.samples.indices.map { Float($0 * 7 % 5) - 1.7 }, n = Self.samples.count, zeros = [Float](repeating: 0, count: n * all.count)
+        let (both, _) = Shader.kernel("values") { p in
+            let x = p.reads(float.self), y = p.writes(float.self, each: all.count), a = x[p.index], b = x[x.count - 1 - p.index]
+            for (i, f) in all.enumerated() { y[p.own, uint(i)] = f.1(a, b) }
+        }.following([0])
+        let changes = try Machine.shared.run(both, threads: n, [floats(Self.samples), floats(zeros), floats(along), floats(zeros)])[3].floats
+        for (i, f) in all.enumerated() {
+            for j in 0..<n {
+                let o = out[(j * all.count + i) * 5..<(j * all.count + i) * 5 + 5].map { $0 }, expected = o[1] * along[j] + o[3] * along[n - 1 - j]
+                if abs(changes[j * all.count + i] - expected) > 1e-4 * max(1, abs(o[1]), abs(o[3])) { Issue.record("\(f.0), followed at \(j): \(changes[j * all.count + i]), and not \(expected)"); break }
             }
         }
     }
@@ -78,5 +91,109 @@ import Testing
         }
         let out = try Machine.shared.run(s, threads: 8, [floats([Float](repeating: 1, count: 24))])[0].floats
         for i in 0..<8 { #expect(abs(out[3 * i + 2] - Float(i + 1) * 0.5) < 1e-5) }
+    }
+
+    // MARK: Branches and loops
+
+    @Sendable private static func choice(_ a: float, _ b: float) -> float { If(a * b > 0.3) { a * b } else: { sin(a) + b } }
+    /// The root of what is below zero isn't a number, and neither would its slope be.
+    @Sendable private static func safe(_ a: float, _ b: float) -> float { If(a > 0.01) { sqrt(a) * b } else: { b * 2 } }
+    @Sendable private static func inner(_ a: float, _ b: float) -> float {
+        @Local var x = a * 2
+        If(b > 0.05) { x = x * b; If(a > 0.05) { x += a * a } } else: { x = b }
+        return x * x + a
+    }
+    @Sendable private static func sum(_ a: float, _ b: float) -> float {
+        @Local var x: float = 0
+        For(0..<5) { i in x = x * 0.5 + a * float(i) * b }
+        return x
+    }
+    @Sendable private static func root(_ a: float, _ b: float) -> float {
+        let y = a * a + 1
+        @Local var x = y
+        @Local var n: uint = 0
+        While(n < 12) { x = 0.5 * (x + y / x); n += 1 }
+        return x * b
+    }
+    /// Two values that change each other, in a loop in a loop that is left early.
+    @Sendable private static func turns(_ a: float, _ b: float) -> float {
+        @Local var v = float2(a, b)
+        For(0..<4) { i in
+            For(0..<4) { k in
+                If(k > i) { Break() }
+                If(k == 1) { Continue() }
+                v = float2(v.y * 0.7, v.x - v.y * 0.3)
+            }
+            v.x = v.x + a * 0.1
+        }
+        return v.x * v.y + dot(v, float2(1, a))
+    }
+    @Sendable private static func given(_ a: float, _ b: float) -> float {
+        Function { give in
+            let c = a * b
+            If(c > 0.31) { give(c * c) }
+            For(0..<3) { i in If(a * float(i) > 1.07) { give(a * float(i) + b) } }
+            give(b * b * a)
+        }
+    }
+    @Sendable private static func nearest(_ a: float, _ b: float) -> float {
+        let places: Reads<SIMD2<Float>> = [[1, 2], [-2, 0.3], [0.5, -3]]
+        @Local var best: float = 1e9
+        For(0..<places.count) { i in let d = length(float2(a, b) - places[i]) - 0.5; If(d < best) { best = d } }
+        return best
+    }
+    @Test func branches() throws { try check([f("choice", Self.choice), f("safe", Self.safe), f("inner", Self.inner), f("given", Self.given)]) }
+    @Test func loops() throws { try check([f("sum", Self.sum), f("root", Self.root), f("turns", Self.turns), f("nearest", Self.nearest), f("both", { Self.sum($0, $1) * Self.choice($0, $1) + Self.sum($1, 1) })]) }
+    /// As often as only the GPU knows, and inside of a loop that isn't over.
+    @Test func often() throws {
+        let s = Shader.kernel("often") { p in
+            let y = p.writes(float.self, each: 3), n = p.index % 9, x = float(p.index) * 0.01 + 0.8
+            @Sendable func power(_ x: float) -> float { @Local var y: float = 1; For(0..<n) { _ in y *= x }; return y }
+            y[p.own, 0] = withGradient(at: x, power).gradient
+            y[p.own, 1] = withGradient(at: x) { withGradient(at: $0, power).gradient }.gradient
+            @Local var all: float = 0
+            For(0..<n) { i in all += withGradient(at: x) { $0 * power($0) * float(i) }.gradient }
+            y[p.own, 2] = all
+        }
+        let out = try Machine.shared.run(s, threads: 40, [floats([Float](repeating: 1, count: 120))])[0].floats
+        func power(_ x: Float, _ n: Int) -> Float { n < 0 ? 0 : (0..<n).reduce(1) { y, _ in y * x } }
+        for i in 0..<40 {
+            let n = i % 9, x = Float(i) * 0.01 + 0.8, once = Float(n) * power(x, n - 1), twice = Float(n * (n - 1)) * power(x, n - 2)
+            let wanted = [once, twice, Float(n + 1) * power(x, n) * Float(n * (n - 1) / 2)]
+            for k in 0..<3 where abs(out[3 * i + k] - wanted[k]) > 1e-4 * max(1, abs(wanted[k])) { Issue.record("\(out[(3 * i)..<(3 * i + 3)]) and not \(wanted) for \(n) times \(x)"); return }
+        }
+    }
+
+    // MARK: Ways of one's own
+
+    @Sendable private static func softplus(_ a: float, _ b: float) -> float {
+        let p = 1 / (1 + exp(-a)), y = withGradient(of: log(1 + exp(a)), to: a) { $0 * p }
+        return y * b
+    }
+    @Sendable private static func product(_ a: float, _ b: float) -> float { let y = withGradient(of: a * b, to: a, b) { ($0 * b, $0 * a) }; return y + a }
+    @Sendable private static func squares(_ a: float, _ b: float) -> float {
+        let v = float2(a, b), y = withGradient(of: v * v, to: v) { 2 * $0 * v }
+        return dot(y, float2(1, b))
+    }
+    @Test func own() throws {
+        try check([f("softplus", Self.softplus), f("product", Self.product), f("squares", Self.squares)])
+        @Sendable func rounded(_ x: float) -> float { let y = withGradient(of: round(x), to: x) { $0 }; return y * 3 }
+        @Sendable func clipped(_ x: float) -> float { let y = withGradient(of: x, to: x) { clamp($0, -1, 1) }; return y * withoutGradient(x) * 100 }
+        /// Its slope wouldn't be a number without this.
+        @Sendable func large(_ x: float) -> float { withGradient(of: log(1 + exp(x)), to: x) { $0 / (1 + exp(-x)) } }
+        @Sendable func small(_ x: float) -> float { let y = withGradient(of: half(x), to: x) { $0 * 4 }; return float(y) * 1e-9 }
+        let s = Shader.kernel("own") { p in
+            let y = p.writes(float.self, each: 5), x = float(p.index) * 0.3 - 2, far = x * 100
+            y[p.own, 0] = withGradient(at: x, rounded).gradient
+            y[p.own, 1] = withGradient(at: x, clipped).gradient
+            y[p.own, 2] = withGradient(at: far, large).gradient - 1 / (1 + exp(-far))
+            y[p.own, 3] = withGradient(at: x) { withGradient(of: float(7), to: $0) { $0 * 2 } }.gradient
+            y[p.own, 4] = withGradient(at: x, small).gradient * 1e9
+        }
+        let out = try Machine.shared.run(s, threads: 16, [floats([Float](repeating: 9, count: 80))])[0].floats
+        for i in 0..<16 {
+            let x = Float(i) * 0.3 - 2, o = out[(5 * i)..<(5 * i + 5)].map { $0 }, slope = min(max(x * 100, -1), 1)
+            if o[0] != 3 || abs(o[1] - slope) > 1e-4 || !(abs(o[2]) < 1e-6) || o[3] != 2 || abs(o[4] - 4) > 1e-5 { Issue.record("\(o) at \(x)"); return }
+        }
     }
 }

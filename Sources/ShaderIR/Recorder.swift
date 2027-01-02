@@ -23,7 +23,7 @@ public struct Recorder: Sendable {
     /// Whether the program is to tell of an index that there isn't.
     public let tells: Bool
     /// The pieces of the program that are over, and that the GPU may not have come to. What was made there can't be used any more, except for what variables have taken out of there.
-    private var over: [Range<Int>] = [], kept = Notes(false)
+    var over: [Range<Int>] = [], kept = Notes(false)
     /// Something about a few of the instructions, by their number.
     struct Notes<T: BitwiseCopyable & Sendable>: Sendable {
         private var all: [T] = []
@@ -157,7 +157,7 @@ public struct Recorder: Sendable {
     // MARK: Blocks
 
     /// Says that what was written down from `start` on is over.
-    private mutating func close(from start: Int) {
+    mutating func close(from start: Int) {
         while let last = over.last, last.lowerBound >= start { over.removeLast() }
         over.append(start..<program.instructions.count)
     }
@@ -311,6 +311,11 @@ public struct Recorder: Sendable {
     /// The program with everything in its place, and without what nobody needs.
     public consuming func finished() -> Program {
         finish(with: [])
+        trim()
+        program.gatherChoices()
+        return program
+    }
+    private mutating func trim() {
         for i in program.instructions.indices {
             program.instructions[i].a = resolved(program.instructions[i].a)
             program.instructions[i].b = resolved(program.instructions[i].b)
@@ -330,7 +335,42 @@ public struct Recorder: Sendable {
         }
         // What isn't needed becomes nothing.
         for i in program.instructions.indices where !needed[i] { program.instructions[i] = Instruction(.add, .nothing) }
-        program.gatherChoices()
+    }
+
+    // MARK: Once more
+
+    /// Begins a program that is another one once more, with something beside its steps. The steps of the other one are there until ``finished(without:)``, and whoever writes uses their values.
+    package init(beside other: Program) {
+        self.init(name: other.name, stage: other.stage, group: other.group)
+        program = other
+    }
+    /// Writes step `n` of the other program down. Blocks keep their labels.
+    package mutating func repeatStep(_ n: Int) {
+        same[Ref(instruction: n)] = Ref(instruction: program.instructions.count)
+        program.instructions.append(program.instructions[n])
+    }
+    /// Another value that depends on the way, beside number `n`. Nobody has said yet what it is on each of them: see ``complete(_:with:)``.
+    package mutating func phi(_ type: ValueType, like n: Int) -> Ref {
+        let i = program.instructions[n]
+        return add(.phi, type, many: (0..<Int(i.y)).map { $0 % 2 == 0 ? .none : program.operands[Int(i.x) + $0] })
+    }
+    /// The new program, without the first `count` steps, which were those of the other one.
+    package consuming func finished(without count: Int) -> Program {
+        var steps: [Instruction] = [], operands: [Ref] = []
+        steps.reserveCapacity(program.instructions.count - count)
+        func moved(_ r: Ref) -> Ref { let r = resolved(r); return r.isInstruction ? Ref(instruction: r.index - count) : r }
+        for var i in program.instructions[count...] {
+            i.a = moved(i.a); i.b = moved(i.b); i.c = moved(i.c)
+            if i.op.takesMany || i.op == .choose {
+                let all = Int(i.x)..<Int(i.x + i.y)
+                i.x = Int32(operands.count)
+                // Labels are numbers too.
+                for (k, n) in all.enumerated() { operands.append(i.op == .choose || i.op == .phi && k % 2 == 1 ? program.operands[n] : moved(program.operands[n])) }
+            }
+            steps.append(i)
+        }
+        program.instructions = steps; program.operands = operands; same = Notes(.none)
+        trim()
         return program
     }
 }

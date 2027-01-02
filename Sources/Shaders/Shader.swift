@@ -7,6 +7,8 @@ public import ShaderIR
 public struct Shader: Sendable {
     public let program: Program
     private let record: @Sendable (_ tells: Bool) -> Program
+    /// One that can't be written down again.
+    init(known program: Program) { self.program = program; record = { _ in program } }
     /// The same program, but one that tells when it was given an index that there isn't, instead of silently taking the last one. That is for finding mistakes: it takes time, and
     /// it also tells of values that a `select` doesn't take in the end. The host gives it room for that, see `Input.report`.
     public var telling: Shader { Shader(program: record(true), record: record) }
@@ -25,7 +27,7 @@ public struct Shader: Sendable {
         precondition(0...1024 ~= group, "a group has up to 1024 threads")
         var p = Recording.record(name, .kernel, group: group, tells: tells) { body(KernelInputs()); return [] }
         p.isPrecise = precise
-        return Shader(program: p) { [p] _ in p }
+        return Shader(known: p)
     }
     /// Where a corner of a triangle is, and nothing else.
     public static func vertex(_ name: String, _ body: @escaping @Sendable (VertexInputs) -> float4) -> Shader {

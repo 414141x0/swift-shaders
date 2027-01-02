@@ -75,7 +75,7 @@ func reduced<T: HostNumber>(_ all: Reads<T>, _ join: (Value<T>, Value<T>) -> Val
 - **Textures**: lines, flat ones, layers, cubes, volumes, depth, and several samples for each pixel. By level, bias or steps, four pixels at once, comparisons, atomics. As many as you like, chosen on the GPU. Writing to them, and reading what is painted already.
 - **Functions**: Metal's library, with the same names where they are words, and what SIMD groups do together. `note("\(x) at \(i)")` writes a line into the log of the program.
 - **Functions that the GPU chooses**: `materials[surface.material](surface)`.
-- **Slopes**: `withGradient(at: x) { … }` gives the value of a function and how much it changes, for any formula. What was written down is gone through once more from its end, so it is one shader, and there is nothing to derive by hand.
+- **Slopes**: `withGradient(at: x) { … }` gives the value of a function and how much it changes, for any formula, and also through `If` and loops. What was written down is gone through once more, so it is one shader, and there is nothing to derive by hand. Slopes have slopes too. Where you know a better way back, say it: `withGradient(of: log(1 + exp(x)), to: x) { $0 * p }`. And `shader.following([0])` is a whole kernel once more, which also says how much everything that it writes changes if its first array does, through memory and across threads.
 
 And what not every shader needs, each in a module of its own:
 
@@ -130,6 +130,13 @@ What comes out is as fast as what Apple's compiler makes: the kernels of swift-g
 
 All but the plugin are free of `unsafe`, and compile as Embedded Swift. `Tools/audit.sh` makes sure of both.
 
+`shader.program.text` is a shader as people read it, and the tests write down all of theirs if you name a folder. So after a change in here you see what it did to each of them:
+
+```text
+SHADERS=$PWD/before swift test       # without the change, and then with it into another folder
+Tools/compare.sh before after
+```
+
 ## Good to know
 
 - Long formulas with many literals can take Swift's type checker forever. Give parts of them names.
@@ -138,12 +145,13 @@ All but the plugin are free of `unsafe`, and compile as Embedded Swift. `Tools/a
 - Rays need Metal 4, and no simulator has it. Samplers that take the least or the largest, and values of each corner of a triangle, need a GPU of the Apple 10 family.
 - Loops of Swift write down every step. That is right for what is innermost; around it `For` is better, because the driver takes long for thousands of steps, as the table above says. And writing a shader down takes the processor some microseconds each time, so keep a kernel, or a plan, for what is done again and again.
 - On the M4, `popcount` of a number with 8 or 16 bits also counted some of the bits above it, if the same number was compared as well. Apple's compiler makes the same mistake. So ones are always counted in 32 bits here.
+- Apple's compiler gives wrong numbers for some loops whose variables feed each other, as in `(x, z) = (z * 7, x - z * 3)`, mostly if there is a loop in a loop, and also in Metal's language. Such loops are written down so that it leaves them as they are, which takes no time. Of 24 000 programs made by chance, half of them to provoke it, 72 were wrong without that, and 6 still are. `LoopTests` makes them, and compares with the processor.
 - C has a type `uint` too. In files that import Foundation or Metal, say which one you mean: `typealias uint = Shaders.uint`.
 
 ## Add it
 
 ```swift
-.package(url: "https://github.com/414141x0/swift-shaders.git", .upToNextMinor(from: "0.2.1"))
+.package(url: "https://github.com/414141x0/swift-shaders.git", .upToNextMinor(from: "0.2.2"))
 ```
 
 and `.product(name: "Shaders", package: "swift-shaders")` and `"ShaderDialect"` to the target. Needs Swift 6.4 and macOS, iOS, tvOS or visionOS 27. To run shaders, take [swift-gpu](https://github.com/414141x0/swift-gpu).

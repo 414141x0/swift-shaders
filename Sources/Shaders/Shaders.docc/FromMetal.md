@@ -85,6 +85,13 @@ Metal's language has nothing like `withGradient(at:)`. It gives the value of a f
 let normal = normalize(withGradient(at: place) { distance(toShapesFrom: $0) }.gradient)
 ```
 
+It goes through `If` and loops too, however often they go round. And where you know a shorter way back, or one that doesn't overflow, you give it along with the value:
+
+```swift
+let p = 1 / (1 + exp(-x))
+let y = withGradient(of: log(1 + exp(x)), to: x) { $0 * p }
+```
+
 ### Performance primitives (chapter 7)
 
 `matmul2d`, `convolution2d` and the reductions are functions of [swift-tensors](https://github.com/414141x0/swift-tensors), written with what is here.

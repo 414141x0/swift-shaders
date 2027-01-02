@@ -128,4 +128,15 @@ private func write(_ all: [Piece], _ v: [Local<uint>], _ leave: Leave) {
             }
         }
     }
+
+    /// What people read of a shader.
+    @Test func text() {
+        let s = Shader.kernel("twice") { p in
+            let x = p.reads(float.self), y = p.writes(float.self, each: 1)
+            If(x[p.index] > 0.5) { y[p.own] = x[p.index] * 2 }
+        }
+        let text = s.program.text
+        for part in ["kernel twice\n", "0: reads float* device at 0, stride 4", "= less bool 0.5, %", "branch %", "block 1\n", "= multiply float %", ", 2.0\n", "store %"] { #expect(text.contains(part), "\(part) isn't in\n\(text)") }
+        #expect(text == s.program.text)
+    }
 }

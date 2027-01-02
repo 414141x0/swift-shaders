@@ -19,19 +19,32 @@ public struct Node: Sendable {
 
 /// The program that is being written down, for all modules of this package.
 package enum Recording {
-    private struct State { var recorder: Recorder?, serial: UInt32 = 0 }
+    private struct State { var recorder: Recorder?, serial: UInt32 = 0, ways: [Way] = [] }
+    /// How to go back through a value, if somebody has said so: what it counts as made of, and how much the end changes with that.
+    struct Way: Sendable { let to: [Node], back: @Sendable (_ slope: Node) -> [Node] }
     private static let turn = Mutex<Void>(()), state = Mutex(State())
 
     /// Writes down what `body` does.
     static func record(_ name: String, _ stage: Stage, group: Int, tells: Bool, _ body: () -> [(Output, Node)]) -> Program {
         turn.withLock { _ in
-            state.withLock { $0.serial &+= 1; $0.recorder = Recorder(name: name, stage: stage, group: group, tells: tells) }
+            state.withLock { $0.serial &+= 1; $0.ways = []; $0.recorder = Recorder(name: name, stage: stage, group: group, tells: tells) }
             let outputs = body()
             return state.withLock { s in
                 let out = outputs.map { ($0.0, ref($0.1, &s)) }
                 guard var r = s.recorder.take() else { preconditionFailure("nothing is being written down") }
                 r.finish(with: out)
                 return r.finished()
+            }
+        }
+    }
+    /// Writes a program down once more, with what `body` puts beside its steps.
+    static func record(beside other: Program, _ body: () -> Void) -> Program {
+        turn.withLock { _ in
+            state.withLock { $0.serial &+= 1; $0.ways = []; $0.recorder = Recorder(beside: other) }
+            body()
+            return state.withLock { s in
+                guard let r = s.recorder.take() else { preconditionFailure("nothing is being written down") }
+                return r.finished(without: other.instructions.count)
             }
         }
     }
@@ -59,6 +72,16 @@ package enum Recording {
         }
         return n.type == .nothing ? .none : s.recorder!.constant(Constant(n.type, n.bits))
     }
+    /// The same value with a way back of its own.
+    static func node(_ y: Node, to others: [Node], _ back: @escaping @Sendable (_ slope: Node) -> [Node]) -> Node {
+        let a = ref(y)
+        return state.withLock { s in
+            guard s.recorder != nil else { preconditionFailure("values of a shader can only be used while the shader is written down") }
+            s.ways.append(Way(to: others, back: back))
+            return Node(s.recorder!.add(Instruction(.reinterpret, y.type, a, x: 2, y: Int32(s.ways.count - 1))), y.type, s.serial)
+        }
+    }
+    static var ways: [Way] { state.withLock { $0.ways } }
     package static func ref(_ n: Node) -> Ref {
         state.withLock { s in
             guard s.recorder != nil else { preconditionFailure("values of a shader can only be used while the shader is written down") }

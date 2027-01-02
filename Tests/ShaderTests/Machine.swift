@@ -1,5 +1,6 @@
 // A small host: gives a shader its arguments and brings back what it wrote.
 import AIR
+import Foundation
 import Metal
 import ShaderIR
 import Shaders
@@ -19,7 +20,16 @@ struct Machine {
     static let shared = Machine()
     init() { device = MTLCreateSystemDefaultDevice()!; queue = device.makeCommandQueue()! }
 
+    /// Writes each shader as a text into the folder that `SHADERS` names, for `Tools/compare.sh`. The same one is the same file.
+    private static let folder = ProcessInfo.processInfo.environment["SHADERS"]
+    static func keep(_ p: Program) {
+        guard let folder else { return }
+        let text = p.text, hash = text.utf8.reduce(0xCBF2_9CE4_8422_2325 as UInt64) { ($0 ^ UInt64($1)) &* 0x100_0000_01B3 }
+        try? text.write(toFile: "\(folder)/\(p.name).\(String(hash, radix: 16)).txt", atomically: true, encoding: .utf8)
+    }
+
     func function(_ s: Shader, bindsTextures: Bool = false) throws -> any MTLFunction {
+        Self.keep(s.program)
         let bytes = AIR.library([s.program], bindsTextures: bindsTextures)
         let library = try device.makeLibrary(data: bytes.withUnsafeBytes { unsafe DispatchData(bytes: $0) })
         return try #require(library.makeFunction(name: s.program.name))
@@ -61,6 +71,7 @@ struct Machine {
     }
     /// A pipeline, and where the functions are that the GPU calls on the way of its rays.
     func pipeline(_ s: Shader) throws -> (any MTLComputePipelineState, (any MTLBuffer)?) {
+        Self.keep(s.program)
         let parts = s.program.split(), d = MTLComputePipelineDescriptor(), bytes = AIR.library(parts)
         let library = try device.makeLibrary(data: bytes.withUnsafeBytes { unsafe DispatchData(bytes: $0) }), all = try parts.map { try #require(library.makeFunction(name: $0.name)) }
         d.computeFunction = all[0]

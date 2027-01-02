@@ -48,11 +48,13 @@ struct Lowering {
         // What has to be there wherever the GPU goes comes first.
         if signature.parameters.contains(.kept) { kept = (program.tile?.types ?? []).indices.map { field(signature.value(.kept), $0) } }
         prepareRays(&m)
-        var phis: [(record: Int, instruction: Int)] = []
+        var phis: [(record: Int, instruction: Int)] = [], held = program.loopsToHold
         for i in 0..<n {
             let x = program.instructions[i]
             if x.op == .phi { phis.append((body.records.count, i)); values[i] = make(16, []); continue }
             if x.type == .nothing && !x.hasEffect { continue }
+            // Behind the variables of a loop, the threads of a SIMD group meet: the compiler doesn't move such a block. They go on together anyhow, so it takes no time.
+            if x.op != .block, let k = held.firstIndex(where: { $0 < i }) { held.remove(at: k); _ = lower(Instruction(.barrier, .nothing, y: 1), i, &m) }
             let math = program.isPrecise ? .precise : x.math
             isPrecise = math == .precise
             // From the lowest: an old one for all, no NaN, no ∞, no sign of zero, reciprocals, contraction, approximations, another order.

@@ -20,6 +20,8 @@ public protocol NumberValue: ShaderValue {
 public protocol FractionValue: NumberValue {
     /// As many whole numbers.
     associatedtype Whole: IntegerValue
+    /// How much something changes with each lane of it: as many `float`s, so that small ones don't vanish.
+    associatedtype Slope: FractionValue
 }
 public protocol IntegerValue: NumberValue {}
 /// Two to four numbers.
@@ -50,9 +52,9 @@ public struct Flags<Count: FlagCount>: ShaderValue {
     @inlinable public static var shaderType: ValueType { ValueType(.bool, Count.count) }
 }
 extension Value: NumberValue where T: HostNumber { public typealias Truth = bool }
-extension Value: FractionValue where T: HostFraction { public typealias Whole = int }
+extension Value: FractionValue where T: HostFraction { public typealias Whole = int; public typealias Slope = float }
 extension Value: IntegerValue where T: HostInteger {}
-extension Vector: FractionValue where T.Scalar: HostFraction { public typealias Whole = Vector<T.Whole> }
+extension Vector: FractionValue where T.Scalar: HostFraction { public typealias Whole = Vector<T.Whole>; public typealias Slope = Vector<T.Floats> }
 extension Vector: IntegerValue where T.Scalar: HostInteger {}
 
 // MARK: Names
@@ -126,6 +128,7 @@ public typealias HostInteger = HostIntegerProtocol & SIMDScalar
 public protocol HostVector: HostValue, SIMD where Scalar: HostNumber, Shader == Vector<Self> {
     associatedtype Truth: FlagCount
     associatedtype Whole: HostVector where Whole.Scalar == Int32
+    associatedtype Floats: HostVector where Floats.Scalar == Float
 }
 public protocol FlagCount { static var count: Int { get } }
 public enum Lanes2: FlagCount { @inlinable public static var count: Int { 2 } }
@@ -166,6 +169,7 @@ extension SIMD2: Storable, HostValue, HostVector where Scalar: HostNumber {
     public typealias Shader = Vector<Self>
     public typealias Truth = Lanes2
     public typealias Whole = SIMD2<Int32>
+    public typealias Floats = SIMD2<Float>
     @inlinable public static var shaderType: ValueType { ValueType(Scalar.shaderType.scalar, 2) }
     @inlinable public var shaderBits: SIMD4<UInt64> { [x.shaderBits.x, y.shaderBits.x, 0, 0] }
     @inlinable public init(shaderBits b: SIMD4<UInt64>) { self.init(Scalar(lane: b, 0), Scalar(lane: b, 1)) }
@@ -174,6 +178,7 @@ extension SIMD3: Storable, HostValue, HostVector where Scalar: HostNumber {
     public typealias Shader = Vector<Self>
     public typealias Truth = Lanes3
     public typealias Whole = SIMD3<Int32>
+    public typealias Floats = SIMD3<Float>
     @inlinable public static var shaderType: ValueType { ValueType(Scalar.shaderType.scalar, 3) }
     @inlinable public var shaderBits: SIMD4<UInt64> { [x.shaderBits.x, y.shaderBits.x, z.shaderBits.x, 0] }
     @inlinable public init(shaderBits b: SIMD4<UInt64>) { self.init(Scalar(lane: b, 0), Scalar(lane: b, 1), Scalar(lane: b, 2)) }
@@ -182,6 +187,7 @@ extension SIMD4: Storable, HostValue, HostVector where Scalar: HostNumber {
     public typealias Shader = Vector<Self>
     public typealias Truth = Lanes4
     public typealias Whole = SIMD4<Int32>
+    public typealias Floats = SIMD4<Float>
     @inlinable public static var shaderType: ValueType { ValueType(Scalar.shaderType.scalar, 4) }
     @inlinable public var shaderBits: SIMD4<UInt64> { [x.shaderBits.x, y.shaderBits.x, z.shaderBits.x, w.shaderBits.x] }
     @inlinable public init(shaderBits b: SIMD4<UInt64>) { self.init(Scalar(lane: b, 0), Scalar(lane: b, 1), Scalar(lane: b, 2), Scalar(lane: b, 3)) }
